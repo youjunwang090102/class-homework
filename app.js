@@ -21,12 +21,13 @@ const firebaseConfig = {
 // 導師專區（1 項）
 const TEACHER_TAGS = ["導師"];
 
-// 班級幹部（14 項）
+// 班級幹部（19 項）
 const OFFICER_TAGS = [
   "班長", "副班長", "風紀", "總務",
   "學藝A", "學藝B", "升學A", "升學B",
   "實習", "輔導", "內衛生", "外衛生",
-  "圖書", "康樂"
+  "服務A", "服務B", "環保A", "環保B",
+  "資訊", "圖書", "康樂"
 ];
 
 // 各科小老師（10 項）
@@ -757,15 +758,15 @@ function openPermModal(user) {
 
   $("perm-tags-checkboxes").innerHTML = `
     <div class="col-span-2 text-xs font-bold text-purple-700 bg-purple-50 px-2.5 py-1 rounded">
-      導師專區（1 項）
+      導師專區（${TEACHER_TAGS.length} 項）
     </div>
     ${TEACHER_TAGS.map(renderCheckbox).join("")}
     <div class="col-span-2 text-xs font-bold text-sky-700 bg-sky-50 px-2.5 py-1 rounded mt-2">
-      班級幹部（14 項）
+      班級幹部（${OFFICER_TAGS.length} 項）
     </div>
     ${OFFICER_TAGS.map(renderCheckbox).join("")}
     <div class="col-span-2 text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded mt-2">
-      各科小老師（10 項）
+      各科小老師（${SUBJECT_TAGS.length} 項）
     </div>
     ${SUBJECT_TAGS.map(renderCheckbox).join("")}
   `;
