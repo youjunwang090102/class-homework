@@ -223,7 +223,6 @@ async function enterApp() {
   $("user-avatar").src = lineProfile.pictureUrl || "";
   $("user-name").textContent = currentUser.name;
 
-  // 導師或編號 00 / 非純數字編號不顯示「號」
   const isTeacherLike =
     currentUser.role === "teacher" ||
     currentUser.id === "00" ||
@@ -265,6 +264,7 @@ function renderCategoryFilters() {
   const filterItems = [
     { key: "ALL", label: "全部" },
     { key: "導師", label: "導師" },
+    { key: "TYPE_EXAM", label: "考試" },
     { key: "GROUP_SUBJECT", label: "全部科目" },
     { key: "GROUP_OFFICER", label: "全部班務" },
     ...SUBJECT_TAGS.map((t) => ({ key: t, label: t })),
@@ -273,10 +273,16 @@ function renderCategoryFilters() {
 
   container.innerHTML = filterItems.map(({ key, label }) => {
     const active = currentFilter === key;
-    const activeColor = key === "導師" ? "bg-purple-600 text-white shadow-sm" : "bg-emerald-600 text-white shadow-sm";
-    const idleColor = key === "導師"
-      ? "bg-purple-50 text-purple-700 border border-purple-200 hover:bg-purple-100"
-      : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-100";
+    let activeColor = "bg-emerald-600 text-white shadow-sm";
+    let idleColor = "bg-white text-slate-600 border border-slate-200 hover:bg-slate-100";
+
+    if (key === "導師") {
+      activeColor = "bg-purple-600 text-white shadow-sm";
+      idleColor = "bg-purple-50 text-purple-700 border border-purple-200 hover:bg-purple-100";
+    } else if (key === "TYPE_EXAM") {
+      activeColor = "bg-rose-600 text-white shadow-sm";
+      idleColor = "bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100";
+    }
 
     return `
       <button data-filter="${escapeHtml(key)}"
@@ -304,26 +310,29 @@ async function loadTasks() {
 }
 
 function getDueBadge(dueDate, type) {
+  const isExam = type === "exam";
   if (!dueDate) {
-    return type === "notice"
-      ? `<span class="text-xs px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-medium">常駐公告</span>`
-      : `<span class="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-600">未定日期</span>`;
+    if (type === "notice") {
+      return `<span class="text-xs px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-medium">常駐公告</span>`;
+    }
+    return `<span class="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-600">${isExam ? "未定考期" : "未定日期"}</span>`;
   }
+
   const safeDate = escapeHtml(dueDate);
   const today = getTodayStr();
   const diffMs = new Date(dueDate + "T00:00:00") - new Date(today + "T00:00:00");
   const diffDays = Math.round(diffMs / 86400000);
 
   if (diffDays < 0) {
-    return `<span class="text-xs px-2 py-0.5 rounded bg-slate-200 text-slate-500">已截止 (${safeDate})</span>`;
+    return `<span class="text-xs px-2 py-0.5 rounded bg-slate-200 text-slate-500">${isExam ? "已考完" : "已截止"} (${safeDate})</span>`;
   }
   if (diffDays === 0) {
-    return `<span class="text-xs px-2 py-0.5 rounded bg-red-100 text-red-700 font-bold">今天截止！(${safeDate})</span>`;
+    return `<span class="text-xs px-2 py-0.5 rounded bg-red-100 text-red-700 font-bold">${isExam ? "今天考試！" : "今天截止！"} (${safeDate})</span>`;
   }
   if (diffDays <= 3) {
-    return `<span class="text-xs px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">剩 ${diffDays} 天 (${safeDate})</span>`;
+    return `<span class="text-xs px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-semibold">剩 ${diffDays} 天${isExam ? "考試" : ""} (${safeDate})</span>`;
   }
-  return `<span class="text-xs px-2 py-0.5 rounded bg-emerald-50 text-emerald-700">剩 ${diffDays} 天 (${safeDate})</span>`;
+  return `<span class="text-xs px-2 py-0.5 rounded bg-emerald-50 text-emerald-700">剩 ${diffDays} 天${isExam ? "考試" : ""} (${safeDate})</span>`;
 }
 
 function renderTasks() {
@@ -332,10 +341,12 @@ function renderTasks() {
   const hideDone = $("toggle-hide-done").checked;
 
   let filtered = allTasks.filter((t) => {
+    if (currentFilter === "TYPE_EXAM" && t.type !== "exam") return false;
     if (currentFilter === "GROUP_OFFICER" && !OFFICER_TAGS.includes(t.category)) return false;
     if (currentFilter === "GROUP_SUBJECT" && !SUBJECT_TAGS.includes(t.category)) return false;
     if (
       currentFilter !== "ALL" &&
+      currentFilter !== "TYPE_EXAM" &&
       currentFilter !== "GROUP_OFFICER" &&
       currentFilter !== "GROUP_SUBJECT" &&
       t.category !== currentFilter
@@ -360,7 +371,7 @@ function renderTasks() {
   if (filtered.length === 0) {
     $("tasks-list").innerHTML = `
       <div class="text-center py-12 bg-white rounded-xl border border-slate-200 text-slate-400 text-sm">
-        目前沒有符合條件的作業或公告
+        目前沒有符合條件的作業、考試或公告
       </div>`;
     return;
   }
@@ -371,15 +382,24 @@ function renderTasks() {
     const editable = canEditCategory(t.category);
     const isTeacherTag = TEACHER_TAGS.includes(t.category);
     const isOfficerTag = OFFICER_TAGS.includes(t.category);
+    const isExam = t.type === "exam";
 
     const catBadgeColor = isTeacherTag
       ? "bg-purple-600 text-white"
       : (isOfficerTag ? "bg-sky-600 text-white" : "bg-emerald-600 text-white");
-    const cardBorder = isTeacherTag && !isDone && !isPast
-      ? "border-purple-200"
-      : "border-slate-200";
-    const typeLabel = t.type === "notice" ? "注意事項" : "作業";
-    const typeColor = t.type === "notice" ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-700";
+
+    let cardBorder = "border-slate-200";
+    if (!isDone && !isPast) {
+      if (isExam) cardBorder = "border-rose-200";
+      else if (isTeacherTag) cardBorder = "border-purple-200";
+    }
+
+    const typeMap = {
+      homework: { label: "作業", color: "bg-slate-100 text-slate-700" },
+      exam: { label: "考試", color: "bg-rose-100 text-rose-700 font-semibold" },
+      notice: { label: "注意事項", color: "bg-indigo-50 text-indigo-700" }
+    };
+    const { label: typeLabel, color: typeColor } = typeMap[t.type] || typeMap.homework;
 
     return `
       <div class="bg-white rounded-xl border ${cardBorder} p-4 transition ${isDone || isPast ? "opacity-65" : "shadow-sm"}">
@@ -437,8 +457,14 @@ $("tasks-list").addEventListener("click", async (e) => {
 });
 
 async function shareTaskToLine(task) {
-  const typeText = task.type === "notice" ? "📢 注意事項" : "📝 作業提醒";
-  const dueText = task.dueDate ? `\n⏰ 期限：${task.dueDate}` : "";
+  const typeTextMap = {
+    homework: "📝 作業提醒",
+    exam: "✍️ 考試通知",
+    notice: "📢 注意事項"
+  };
+  const typeText = typeTextMap[task.type] || "📝 作業提醒";
+  const dueLabel = task.type === "exam" ? "📅 考試日期：" : "⏰ 期限：";
+  const dueText = task.dueDate ? `\n${dueLabel}${task.dueDate}` : "";
   const descText = task.description ? `\n📌 說明：${task.description}` : "";
   const liffUrl = `https://liff.line.me/${LIFF_ID}`;
   const msg = `${typeText}【${task.category}】\n${task.title}${dueText}${descText}\n\n👉 查看完整列表：${liffUrl}`;
@@ -458,12 +484,24 @@ async function shareTaskToLine(task) {
 // ==========================================
 // 5. 發佈與編輯作業表單
 // ==========================================
+function ensureExamTypeOption() {
+  const select = $("task-type");
+  if (!select.querySelector('option[value="exam"]')) {
+    const opt = document.createElement("option");
+    opt.value = "exam";
+    opt.textContent = "考試";
+    const noticeOpt = select.querySelector('option[value="notice"]');
+    select.insertBefore(opt, noticeOpt);
+  }
+}
+
 function openTaskModal(task = null) {
   const allowed = getAllowedCategories();
   if (allowed.length === 0) return;
 
+  ensureExamTypeOption();
   editingTaskId = task ? task.id : null;
-  $("task-modal-title").textContent = task ? "編輯項目" : "發佈新作業／公告";
+  $("task-modal-title").textContent = task ? "編輯項目" : "發佈新作業／考試／公告";
 
   const allowedTeachers = allowed.filter((t) => TEACHER_TAGS.includes(t));
   const allowedSubjects = allowed.filter((t) => SUBJECT_TAGS.includes(t));
@@ -487,7 +525,6 @@ function openTaskModal(task = null) {
   }
   $("task-category").innerHTML = optionsHtml;
 
-  // 導師新增時預設選「導師」；其他人新增時優先選科目或幹部，避免誤選導師
   const defaultCat = task
     ? task.category
     : (currentUser.role === "teacher" && allowedTeachers.length > 0
@@ -635,7 +672,6 @@ function renderUsers() {
 
 $("btn-refresh-users").addEventListener("click", loadUsers);
 
-// 支援「座號,學號/綁定碼,姓名」與「座號,姓名」
 $("btn-batch-import").addEventListener("click", async () => {
   if (!currentUser || currentUser.role !== "admin") return;
   const raw = $("batch-input").value.trim();
@@ -719,7 +755,6 @@ $("users-list").addEventListener("click", async (e) => {
   }
 });
 
-// 動態補上「導師」角色選項（不須改動 index.html 的表單結構）
 function ensureTeacherRoleOption() {
   const select = $("perm-role");
   if (!select.querySelector('option[value="teacher"]')) {
