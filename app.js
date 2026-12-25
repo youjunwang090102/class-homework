@@ -23,7 +23,7 @@ const OFFICER_TAGS = [
   "班長", "副班長", "風紀", "總務",
   "學藝A", "學藝B", "升學A", "升學B",
   "實習", "輔導", "內衛生", "外衛生",
-  "圖書", "康樂","導師"
+  "圖書", "康樂"
 ];
 
 // 各科小老師（10 項）
@@ -209,9 +209,14 @@ async function enterApp() {
 
   if (currentUser.role === "admin") {
     $("tab-admin").classList.remove("hidden");
+  } else {
+    $("tab-admin").classList.add("hidden");
   }
+
   if (getAllowedCategories().length > 0) {
     $("fab-add-task").classList.remove("hidden");
+  } else {
+    $("fab-add-task").classList.add("hidden");
   }
 
   renderCategoryFilters();
@@ -373,8 +378,10 @@ $("tasks-list").addEventListener("click", async (e) => {
   if (action === "toggle-done") {
     toggleCompletedId(id);
   } else if (action === "edit-task") {
+    if (!canEditCategory(task.category)) return;
     openTaskModal(task);
   } else if (action === "delete-task") {
+    if (!canEditCategory(task.category)) return;
     if (!confirm(`確定要刪除「${task.title}」嗎？`)) return;
     await deleteDoc(doc(db, "tasks", id));
     await loadTasks();
@@ -406,10 +413,12 @@ async function shareTaskToLine(task) {
 // 5. 發佈與編輯作業表單
 // ==========================================
 function openTaskModal(task = null) {
+  const allowed = getAllowedCategories();
+  if (allowed.length === 0) return;
+
   editingTaskId = task ? task.id : null;
   $("task-modal-title").textContent = task ? "編輯項目" : "發佈新作業／公告";
 
-  const allowed = getAllowedCategories();
   const allowedSubjects = allowed.filter((t) => SUBJECT_TAGS.includes(t));
   const allowedOfficers = allowed.filter((t) => OFFICER_TAGS.includes(t));
 
@@ -485,21 +494,30 @@ $("tab-tasks").addEventListener("click", () => switchTab("tasks"));
 $("tab-admin").addEventListener("click", () => switchTab("admin"));
 
 function switchTab(tab) {
-  const isTasks = tab === "tasks";
+  const isAdmin = currentUser && currentUser.role === "admin";
+  // 非管理員一律強制鎖定在作業公告頁
+  const isTasks = !isAdmin || tab === "tasks";
+
   $("tasks-section").classList.toggle("hidden", !isTasks);
-  $("admin-section").classList.toggle("hidden", isTasks);
+  $("admin-section").classList.toggle("hidden", isTasks || !isAdmin);
 
   $("tab-tasks").className = isTasks
     ? "px-3 py-1.5 text-xs font-semibold rounded-md bg-white shadow-sm text-slate-800"
     : "px-3 py-1.5 text-xs font-semibold rounded-md text-slate-500";
-  $("tab-admin").className = !isTasks
-    ? "px-3 py-1.5 text-xs font-semibold rounded-md bg-white shadow-sm text-slate-800"
-    : "px-3 py-1.5 text-xs font-semibold rounded-md text-slate-500";
 
-  if (!isTasks) loadUsers();
+  if (isAdmin) {
+    $("tab-admin").className = !isTasks
+      ? "px-3 py-1.5 text-xs font-semibold rounded-md bg-white shadow-sm text-slate-800"
+      : "px-3 py-1.5 text-xs font-semibold rounded-md text-slate-500";
+  } else {
+    $("tab-admin").classList.add("hidden");
+  }
+
+  if (!isTasks && isAdmin) loadUsers();
 }
 
 async function loadUsers() {
+  if (!currentUser || currentUser.role !== "admin") return;
   const snap = await getDocs(collection(db, "users"));
   allUsers = snap.docs
     .map((d) => ({ id: d.id, ...d.data() }))
@@ -552,6 +570,7 @@ function renderUsers() {
 $("btn-refresh-users").addEventListener("click", loadUsers);
 
 $("btn-batch-import").addEventListener("click", async () => {
+  if (!currentUser || currentUser.role !== "admin") return;
   const raw = $("batch-input").value.trim();
   if (!raw) return;
 
@@ -584,6 +603,7 @@ $("btn-batch-import").addEventListener("click", async () => {
 });
 
 $("users-list").addEventListener("click", async (e) => {
+  if (!currentUser || currentUser.role !== "admin") return;
   const btn = e.target.closest("button[data-uaction]");
   if (!btn) return;
   const { uaction, uid } = btn.dataset;
@@ -615,6 +635,7 @@ function togglePermTagsVisibility() {
 $("perm-role").addEventListener("change", togglePermTagsVisibility);
 
 function openPermModal(user) {
+  if (!currentUser || currentUser.role !== "admin") return;
   editingUserId = user.id;
   $("perm-modal-title").textContent = `設定權限：${user.id} ${user.name}`;
   $("perm-role").value = user.role || "student";
@@ -648,6 +669,8 @@ $("btn-close-perm-modal").addEventListener("click", () => $("perm-modal").classL
 
 $("perm-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (!currentUser || currentUser.role !== "admin") return;
+
   const role = $("perm-role").value;
   let titles = $("perm-titles").value
     .split(/[,，、]/)
