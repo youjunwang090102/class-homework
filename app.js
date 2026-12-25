@@ -5,7 +5,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
 // ==========================================
-// 1. 系統設定區（LIFF_ID 已填入，請補上 firebaseConfig）
+// 1. 系統設定區
 // ==========================================
 const LIFF_ID = "2013422873-F7ItGDtm";
 
@@ -48,7 +48,7 @@ let currentFilter = "ALL";
 let editingTaskId = null;
 let editingUserId = null;
 
-const \$ = (id) => document.getElementById(id);
+const $ = (id) => document.getElementById(id);
 
 function escapeHtml(str = "") {
   return String(str)
@@ -120,17 +120,17 @@ async function init() {
     }
 
     lineProfile = await liff.getProfile();
-    \$("loading-text").textContent = "正在比對班級帳號資料...";
+    $("loading-text").textContent = "正在比對班級帳號資料...";
 
     const q = query(collection(db, "users"), where("lineUserId", "==", lineProfile.userId));
     const snap = await getDocs(q);
 
-    \$("loading-view").classList.add("hidden");
+    $("loading-view").classList.add("hidden");
 
     if (snap.empty) {
-      \$("bind-avatar").src = lineProfile.pictureUrl || "";
-      \$("bind-line-name").textContent = lineProfile.displayName;
-      \$("bind-view").classList.remove("hidden");
+      $("bind-avatar").src = lineProfile.pictureUrl || "";
+      $("bind-line-name").textContent = lineProfile.displayName;
+      $("bind-view").classList.remove("hidden");
     } else {
       const userDoc = snap.docs[0];
       currentUser = { id: userDoc.id, ...userDoc.data() };
@@ -138,15 +138,15 @@ async function init() {
     }
   } catch (err) {
     console.error("初始化失敗:", err);
-    \$("loading-text").textContent = "載入失敗，請確認 firebaseConfig 是否已正確填入：" + err.message;
+    $("loading-text").textContent = "載入失敗：" + err.message;
   }
 }
 
-\$("bind-form").addEventListener("submit", async (e) => {
+$("bind-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const studentId = \$("bind-student-id").value.trim();
-  const inputCode = \$("bind-code").value.trim().toUpperCase();
-  const errEl = \$("bind-error");
+  const studentId = $("bind-student-id").value.trim();
+  const inputCode = $("bind-code").value.trim().toUpperCase();
+  const errEl = $("bind-error");
   errEl.classList.add("hidden");
 
   try {
@@ -185,7 +185,7 @@ async function init() {
       bindCode: ""
     };
 
-    \$("bind-view").classList.add("hidden");
+    $("bind-view").classList.add("hidden");
     enterApp();
   } catch (err) {
     errEl.textContent = "綁定失敗：" + err.message;
@@ -197,21 +197,21 @@ async function init() {
 // 4. 進入主系統與作業列表渲染
 // ==========================================
 async function enterApp() {
-  \$("app-view").classList.remove("hidden");
-  \$("user-avatar").src = lineProfile.pictureUrl || "";
-  \$("user-name").textContent = currentUser.name;
-  \$("user-seat").textContent = `${currentUser.id} 號`;
+  $("app-view").classList.remove("hidden");
+  $("user-avatar").src = lineProfile.pictureUrl || "";
+  $("user-name").textContent = currentUser.name;
+  $("user-seat").textContent = `${currentUser.id} 號`;
 
   const titlesText = (currentUser.titles && currentUser.titles.length > 0)
     ? currentUser.titles.join("・")
     : "一般同學";
-  \$("user-titles").textContent = titlesText;
+  $("user-titles").textContent = titlesText;
 
   if (currentUser.role === "admin") {
-    \$("tab-admin").classList.remove("hidden");
+    $("tab-admin").classList.remove("hidden");
   }
   if (getAllowedCategories().length > 0) {
-    \$("fab-add-task").classList.remove("hidden");
+    $("fab-add-task").classList.remove("hidden");
   }
 
   renderCategoryFilters();
@@ -219,7 +219,7 @@ async function enterApp() {
 }
 
 function renderCategoryFilters() {
-  const container = \$("category-filters");
+  const container = $("category-filters");
   const filterItems = [
     { key: "ALL", label: "全部" },
     { key: "GROUP_SUBJECT", label: "全部科目" },
@@ -243,7 +243,7 @@ function renderCategoryFilters() {
   }).join("");
 }
 
-\$("category-filters").addEventListener("click", (e) => {
+$("category-filters").addEventListener("click", (e) => {
   const btn = e.target.closest("button[data-filter]");
   if (!btn) return;
   currentFilter = btn.dataset.filter;
@@ -251,7 +251,7 @@ function renderCategoryFilters() {
   renderTasks();
 });
 
-\$("toggle-hide-done").addEventListener("change", renderTasks);
+$("toggle-hide-done").addEventListener("change", renderTasks);
 
 async function loadTasks() {
   const snap = await getDocs(collection(db, "tasks"));
@@ -285,7 +285,7 @@ function getDueBadge(dueDate, type) {
 function renderTasks() {
   const today = getTodayStr();
   const completedIds = getCompletedIds();
-  const hideDone = \$("toggle-hide-done").checked;
+  const hideDone = $("toggle-hide-done").checked;
 
   let filtered = allTasks.filter((t) => {
     if (currentFilter === "GROUP_OFFICER" && !OFFICER_TAGS.includes(t.category)) return false;
@@ -311,17 +311,366 @@ function renderTasks() {
     return aPast ? bDate.localeCompare(aDate) : aDate.localeCompare(bDate);
   });
 
-  \$("task-count").textContent = `共 ${filtered.length} 筆項目`;
+  $("task-count").textContent = `共 ${filtered.length} 筆項目`;
 
   if (filtered.length === 0) {
-    \$("tasks-list").innerHTML = `
+    $("tasks-list").innerHTML = `
       <div class="text-center py-12 bg-white rounded-xl border border-slate-200 text-slate-400 text-sm">
         目前沒有符合條件的作業或公告
       </div>`;
     return;
   }
 
-  \$("tasks-list").innerHTML = filtered.map((t) => {
+  $("tasks-list").innerHTML = filtered.map((t) => {
     const isDone = completedIds.includes(t.id);
     const isPast = t.dueDate && t.dueDate < today;
     const editable = canEditCategory(t.category);
+    const isOfficerTag = OFFICER_TAGS.includes(t.category);
+    const catBadgeColor = isOfficerTag ? "bg-sky-600 text-white" : "bg-emerald-600 text-white";
+    const typeLabel = t.type === "notice" ? "注意事項" : "作業";
+    const typeColor = t.type === "notice" ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-700";
+
+    return `
+      <div class="bg-white rounded-xl border border-slate-200 p-4 transition ${isDone || isPast ? "opacity-65" : "shadow-sm"}">
+        <div class="flex items-start gap-3">
+          <input type="checkbox" data-action="toggle-done" data-id="${escapeHtml(t.id)}" ${isDone ? "checked" : ""}
+            class="mt-1 w-4 h-4 rounded text-emerald-600 cursor-pointer" />
+          <div class="flex-1 min-w-0">
+            <div class="flex flex-wrap items-center gap-1.5 mb-1.5">
+              <span class="text-xs px-2 py-0.5 rounded font-semibold ${catBadgeColor}">${escapeHtml(t.category)}</span>
+              <span class="text-xs px-2 py-0.5 rounded ${typeColor}">${typeLabel}</span>
+              ${getDueBadge(t.dueDate, t.type)}
+            </div>
+            <h3 class="font-bold text-base text-slate-800 ${isDone ? "line-through text-slate-400" : ""}">
+              ${escapeHtml(t.title)}
+            </h3>
+            ${t.description ? `<p class="text-sm text-slate-600 mt-1.5 whitespace-pre-wrap break-words">${escapeHtml(t.description)}</p>` : ""}
+
+            <div class="flex flex-wrap items-center justify-between gap-2 mt-3 pt-2.5 border-t border-slate-100 text-xs text-slate-400">
+              <span>發佈者：${escapeHtml(t.authorName || "")}${t.authorTitles ? `（${escapeHtml(t.authorTitles)}）` : ""}</span>
+              <div class="flex items-center gap-3">
+                <button data-action="share-task" data-id="${escapeHtml(t.id)}" class="text-emerald-600 hover:underline font-medium">轉傳群組</button>
+                ${editable ? `
+                  <button data-action="edit-task" data-id="${escapeHtml(t.id)}" class="text-blue-600 hover:underline font-medium">編輯</button>
+                  <button data-action="delete-task" data-id="${escapeHtml(t.id)}" class="text-red-500 hover:underline font-medium">刪除</button>
+                ` : ""}
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+$("tasks-list").addEventListener("click", async (e) => {
+  const el = e.target.closest("[data-action]");
+  if (!el) return;
+  const { action, id } = el.dataset;
+  const task = allTasks.find((t) => t.id === id);
+  if (!task) return;
+
+  if (action === "toggle-done") {
+    toggleCompletedId(id);
+  } else if (action === "edit-task") {
+    openTaskModal(task);
+  } else if (action === "delete-task") {
+    if (!confirm(`確定要刪除「${task.title}」嗎？`)) return;
+    await deleteDoc(doc(db, "tasks", id));
+    await loadTasks();
+  } else if (action === "share-task") {
+    await shareTaskToLine(task);
+  }
+});
+
+async function shareTaskToLine(task) {
+  const typeText = task.type === "notice" ? "📢 注意事項" : "📝 作業提醒";
+  const dueText = task.dueDate ? `\n⏰ 期限：${task.dueDate}` : "";
+  const descText = task.description ? `\n📌 說明：${task.description}` : "";
+  const liffUrl = `https://liff.line.me/${LIFF_ID}`;
+  const msg = `${typeText}【${task.category}】\n${task.title}${dueText}${descText}\n\n👉 查看完整列表：${liffUrl}`;
+
+  if (liff.isApiAvailable("shareTargetPicker")) {
+    try {
+      await liff.shareTargetPicker([{ type: "text", text: msg }]);
+    } catch (err) {
+      console.error("分享取消或失敗:", err);
+    }
+  } else {
+    await navigator.clipboard.writeText(msg);
+    alert("目前環境不支援直接呼叫 LINE 轉傳，已將公告文字複製到剪貼簿！");
+  }
+}
+
+// ==========================================
+// 5. 發佈與編輯作業表單
+// ==========================================
+function openTaskModal(task = null) {
+  editingTaskId = task ? task.id : null;
+  $("task-modal-title").textContent = task ? "編輯項目" : "發佈新作業／公告";
+
+  const allowed = getAllowedCategories();
+  const allowedSubjects = allowed.filter((t) => SUBJECT_TAGS.includes(t));
+  const allowedOfficers = allowed.filter((t) => OFFICER_TAGS.includes(t));
+
+  let optionsHtml = "";
+  if (allowedSubjects.length > 0) {
+    optionsHtml += `<optgroup label="各科小老師">${
+      allowedSubjects.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join("")
+    }</optgroup>`;
+  }
+  if (allowedOfficers.length > 0) {
+    optionsHtml += `<optgroup label="班級幹部">${
+      allowedOfficers.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join("")
+    }</optgroup>`;
+  }
+  $("task-category").innerHTML = optionsHtml;
+
+  const defaultCat = task ? task.category : (allowedSubjects[0] || allowedOfficers[0]);
+  $("task-category").value = defaultCat;
+  $("task-type").value = task
+    ? task.type
+    : (OFFICER_TAGS.includes(defaultCat) ? "notice" : "homework");
+  $("task-title").value = task ? task.title : "";
+  $("task-due").value = task ? (task.dueDate || "") : "";
+  $("task-desc").value = task ? (task.description || "") : "";
+
+  $("task-modal").classList.remove("hidden");
+}
+
+$("task-category").addEventListener("change", () => {
+  if (editingTaskId) return;
+  const cat = $("task-category").value;
+  $("task-type").value = OFFICER_TAGS.includes(cat) ? "notice" : "homework";
+});
+
+$("fab-add-task").addEventListener("click", () => openTaskModal(null));
+$("btn-close-task-modal").addEventListener("click", () => $("task-modal").classList.add("hidden"));
+
+$("task-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const category = $("task-category").value;
+  if (!canEditCategory(category)) {
+    alert("你沒有此分類的發佈權限！");
+    return;
+  }
+
+  const payload = {
+    type: $("task-type").value,
+    category,
+    title: $("task-title").value.trim(),
+    dueDate: $("task-due").value || "",
+    description: $("task-desc").value.trim(),
+    authorId: currentUser.id,
+    authorName: currentUser.name,
+    authorTitles: (currentUser.titles || []).join("・"),
+    updatedAt: serverTimestamp()
+  };
+
+  if (editingTaskId) {
+    await updateDoc(doc(db, "tasks", editingTaskId), payload);
+  } else {
+    payload.createdAt = serverTimestamp();
+    await addDoc(collection(db, "tasks"), payload);
+  }
+
+  $("task-modal").classList.add("hidden");
+  await loadTasks();
+});
+
+// ==========================================
+// 6. 管理員後台（名單匯入、權限設定、解綁）
+// ==========================================
+$("tab-tasks").addEventListener("click", () => switchTab("tasks"));
+$("tab-admin").addEventListener("click", () => switchTab("admin"));
+
+function switchTab(tab) {
+  const isTasks = tab === "tasks";
+  $("tasks-section").classList.toggle("hidden", !isTasks);
+  $("admin-section").classList.toggle("hidden", isTasks);
+
+  $("tab-tasks").className = isTasks
+    ? "px-3 py-1.5 text-xs font-semibold rounded-md bg-white shadow-sm text-slate-800"
+    : "px-3 py-1.5 text-xs font-semibold rounded-md text-slate-500";
+  $("tab-admin").className = !isTasks
+    ? "px-3 py-1.5 text-xs font-semibold rounded-md bg-white shadow-sm text-slate-800"
+    : "px-3 py-1.5 text-xs font-semibold rounded-md text-slate-500";
+
+  if (!isTasks) loadUsers();
+}
+
+async function loadUsers() {
+  const snap = await getDocs(collection(db, "users"));
+  allUsers = snap.docs
+    .map((d) => ({ id: d.id, ...d.data() }))
+    .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+  renderUsers();
+}
+
+function renderUsers() {
+  $("users-list").innerHTML = allUsers.map((u) => {
+    const bound = Boolean(u.lineUserId);
+    const statusBadge = bound
+      ? `<span class="text-xs px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 font-medium">已綁定</span>`
+      : `<span class="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-600">未綁定・代碼：<strong class="select-all text-slate-800">${escapeHtml(u.bindCode)}</strong></span>`;
+
+    const roleMap = { admin: "管理員", editor: "幹部/小老師", student: "一般同學" };
+    const tagsInfo = u.role === "admin"
+      ? "全部權限"
+      : (u.allowedTags && u.allowedTags.length > 0 ? u.allowedTags.join("、") : "無發佈權限");
+
+    return `
+      <div class="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <div class="flex items-center gap-2">
+            <span class="font-bold text-sm">${escapeHtml(u.id)} ${escapeHtml(u.name)}</span>
+            ${statusBadge}
+          </div>
+          <p class="text-xs text-slate-500 mt-1">
+            角色：${roleMap[u.role] || "一般同學"}
+            ${u.titles && u.titles.length ? `（${escapeHtml(u.titles.join("、"))}）` : ""}
+            ｜可發佈：${escapeHtml(tagsInfo)}
+          </p>
+        </div>
+        <div class="flex items-center gap-2 text-xs">
+          <button data-uaction="edit-perm" data-uid="${escapeHtml(u.id)}"
+            class="px-2.5 py-1.5 bg-blue-50 text-blue-700 rounded-lg font-medium">設定權限</button>
+          ${bound ? `
+            <button data-uaction="unbind" data-uid="${escapeHtml(u.id)}"
+              class="px-2.5 py-1.5 bg-amber-50 text-amber-700 rounded-lg font-medium">解除綁定</button>
+          ` : ""}
+          ${u.id !== currentUser.id ? `
+            <button data-uaction="delete-user" data-uid="${escapeHtml(u.id)}"
+              class="px-2.5 py-1.5 bg-red-50 text-red-600 rounded-lg font-medium">刪除</button>
+          ` : ""}
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+$("btn-refresh-users").addEventListener("click", loadUsers);
+
+$("btn-batch-import").addEventListener("click", async () => {
+  const raw = $("batch-input").value.trim();
+  if (!raw) return;
+
+  const lines = raw.split(/\r?\n/);
+  let count = 0;
+
+  for (const line of lines) {
+    const parts = line.split(/[,\t\s]+/).map((s) => s.trim()).filter(Boolean);
+    if (parts.length < 2) continue;
+    const [seatId, name] = parts;
+
+    const ref = doc(db, "users", seatId);
+    const exists = await getDoc(ref);
+    if (exists.exists()) continue;
+
+    await setDoc(ref, {
+      name,
+      bindCode: generateBindCode(),
+      lineUserId: "",
+      role: "student",
+      titles: [],
+      allowedTags: []
+    });
+    count++;
+  }
+
+  $("batch-input").value = "";
+  alert(`成功匯入 ${count} 位新同學！`);
+  await loadUsers();
+});
+
+$("users-list").addEventListener("click", async (e) => {
+  const btn = e.target.closest("button[data-uaction]");
+  if (!btn) return;
+  const { uaction, uid } = btn.dataset;
+  const user = allUsers.find((u) => u.id === uid);
+  if (!user) return;
+
+  if (uaction === "edit-perm") {
+    openPermModal(user);
+  } else if (uaction === "unbind") {
+    if (!confirm(`確定要解除「${user.id} ${user.name}」的 LINE 綁定並重新產生綁定碼嗎？`)) return;
+    await updateDoc(doc(db, "users", uid), {
+      lineUserId: "",
+      lineDisplayName: "",
+      bindCode: generateBindCode()
+    });
+    await loadUsers();
+  } else if (uaction === "delete-user") {
+    if (!confirm(`確定要刪除「${user.id} ${user.name}」的帳號資料嗎？`)) return;
+    await deleteDoc(doc(db, "users", uid));
+    await loadUsers();
+  }
+});
+
+function togglePermTagsVisibility() {
+  const role = $("perm-role").value;
+  $("perm-tags-wrapper").classList.toggle("hidden", role !== "editor");
+}
+
+$("perm-role").addEventListener("change", togglePermTagsVisibility);
+
+function openPermModal(user) {
+  editingUserId = user.id;
+  $("perm-modal-title").textContent = `設定權限：${user.id} ${user.name}`;
+  $("perm-role").value = user.role || "student";
+  $("perm-titles").value = (user.titles || []).join(", ");
+
+  const userTags = user.allowedTags || [];
+  const renderCheckbox = (tag) => `
+    <label class="flex items-center gap-2 p-2 border border-slate-200 rounded-lg text-sm cursor-pointer hover:bg-slate-50">
+      <input type="checkbox" name="perm-tag" value="${escapeHtml(tag)}" ${userTags.includes(tag) ? "checked" : ""}
+        class="rounded text-emerald-600" />
+      <span>${escapeHtml(tag)}</span>
+    </label>
+  `;
+
+  $("perm-tags-checkboxes").innerHTML = `
+    <div class="col-span-2 text-xs font-bold text-sky-700 bg-sky-50 px-2.5 py-1 rounded">
+      班級幹部（14 項）
+    </div>
+    ${OFFICER_TAGS.map(renderCheckbox).join("")}
+    <div class="col-span-2 text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded mt-2">
+      各科小老師（10 項）
+    </div>
+    ${SUBJECT_TAGS.map(renderCheckbox).join("")}
+  `;
+
+  togglePermTagsVisibility();
+  $("perm-modal").classList.remove("hidden");
+}
+
+$("btn-close-perm-modal").addEventListener("click", () => $("perm-modal").classList.add("hidden"));
+
+$("perm-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const role = $("perm-role").value;
+  let titles = $("perm-titles").value
+    .split(/[,，、]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const checkedTags = Array.from(document.querySelectorAll('input[name="perm-tag"]:checked'))
+    .map((cb) => cb.value);
+
+  if (role === "editor" && titles.length === 0 && checkedTags.length > 0) {
+    titles = checkedTags.map((tag) =>
+      SUBJECT_TAGS.includes(tag) ? `${tag}小老師` : tag
+    );
+  }
+
+  await updateDoc(doc(db, "users", editingUserId), {
+    role,
+    titles: role === "student" ? [] : titles,
+    allowedTags: role === "admin" ? ["ALL"] : (role === "editor" ? checkedTags : [])
+  });
+
+  $("perm-modal").classList.add("hidden");
+  await loadUsers();
+});
+
+init();
