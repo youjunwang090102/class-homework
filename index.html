@@ -173,6 +173,7 @@
           <select id="perm-role" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
             <option value="student">一般同學（僅檢視）</option>
             <option value="editor">幹部／小老師（依勾選科目發佈）</option>
+            <option value="teacher">導師（導師專區＋全站發佈，無後台）</option>
             <option value="admin">系統管理員（全站最高權限）</option>
           </select>
         </div>
@@ -201,7 +202,7 @@
       document.getElementById("loading-text").textContent = "執行錯誤：" + (e.reason?.message || e.reason);
     });
   </script>
-  <script type="module" src="./app.js?v=6"
+  <script type="module" src="./app.js?v=7"
     onerror="document.getElementById('loading-text').textContent='無法載入 app.js，請檢查檔名是否正確'">
   </script>
 </body>
