@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>班級作業與注意事項系統</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script charset="utf-8" src="https://static.line-scdn.net/liff/edge/2/sdk.js"></script>
+</head>
+<body class="bg-slate-50 text-slate-800 min-h-screen pb-24">
+
+  <!-- 載入中畫面 -->
+  <div id="loading-view" class="fixed inset-0 bg-white flex flex-col items-center justify-center z-50">
+    <div class="w-10 h-10 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin mb-3"></div>
+    <p id="loading-text" class="text-sm text-slate-500">正在透過 LINE 驗證身分...</p>
+  </div>
+
+  <!-- 首次身分綁定畫面 -->
+  <div id="bind-view" class="hidden max-w-md mx-auto p-6 mt-12">
+    <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+      <div class="flex items-center gap-3 mb-5">
+        <img id="bind-avatar" src="" alt="avatar" class="w-12 h-12 rounded-full bg-slate-200 object-cover" />
+        <div>
+          <p class="text-xs text-slate-500">已偵測到 LINE 帳號</p>
+          <p id="bind-line-name" class="font-bold text-slate-800"></p>
+        </div>
+      </div>
+      <h1 class="text-xl font-bold mb-1">首次身分綁定</h1>
+      <p class="text-sm text-slate-500 mb-6">綁定一次後，未來從 LINE 開啟將自動登入，無須再次驗證。</p>
+
+      <form id="bind-form" class="space-y-4">
+        <div>
+          <label class="block text-sm font-medium mb-1">座號（兩位數，例：01）</label>
+          <input type="text" id="bind-student-id" required placeholder="請輸入座號"
+            class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+        </div>
+        <div>
+          <label class="block text-sm font-medium mb-1">一次性綁定碼</label>
+          <input type="text" id="bind-code" required placeholder="請輸入管理員提供的綁定碼"
+            class="w-full px-3 py-2 border border-slate-300 rounded-lg uppercase focus:outline-none focus:ring-2 focus:ring-emerald-500" />
+        </div>
+        <p id="bind-error" class="text-sm text-red-600 hidden"></p>
+        <button type="submit"
+          class="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-lg transition">
+          確認綁定身分
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- 主系統畫面 -->
+  <div id="app-view" class="hidden max-w-2xl mx-auto">
+    <!-- 頂部導覽列 -->
+    <header class="bg-white border-b border-slate-200 sticky top-0 z-30">
+      <div class="px-4 py-3 flex items-center justify-between">
+        <div class="flex items-center gap-2.5">
+          <img id="user-avatar" src="" alt="" class="w-9 h-9 rounded-full bg-slate-200 object-cover" />
+          <div>
+            <div class="flex items-center gap-1.5">
+              <span id="user-name" class="font-bold text-sm"></span>
+              <span id="user-seat" class="text-xs px-1.5 py-0.5 bg-slate-100 text-slate-600 rounded"></span>
+            </div>
+            <p id="user-titles" class="text-xs text-emerald-600 font-medium"></p>
+          </div>
+        </div>
+        <div class="flex gap-1 bg-slate-100 p-1 rounded-lg">
+          <button id="tab-tasks" class="px-3 py-1.5 text-xs font-semibold rounded-md bg-white shadow-sm text-slate-800">
+            作業公告
+          </button>
+          <button id="tab-admin" class="hidden px-3 py-1.5 text-xs font-semibold rounded-md text-slate-500">
+            管理後台
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 分頁一：作業與注意事項 -->
+    <main id="tasks-section" class="p-4">
+      <!-- 科目篩選標籤列 -->
+      <div id="category-filters" class="flex gap-2 overflow-x-auto pb-2 mb-3 no-scrollbar"></div>
+
+      <!-- 顯示開關 -->
+      <div class="flex items-center justify-between mb-4 text-xs text-slate-500">
+        <span id="task-count">載入中...</span>
+        <label class="flex items-center gap-1.5 cursor-pointer select-none">
+          <input type="checkbox" id="toggle-hide-done" class="rounded text-emerald-600" />
+          隱藏我已完成項目
+        </label>
+      </div>
+
+      <!-- 作業卡片容器 -->
+      <div id="tasks-list" class="space-y-3"></div>
+    </main>
+
+    <!-- 分頁二：管理員後台 -->
+    <section id="admin-section" class="hidden p-4 space-y-6">
+      <!-- 批次匯入名單 -->
+      <div class="bg-white rounded-xl border border-slate-200 p-4">
+        <h2 class="font-bold text-base mb-1">批次新增班級名單</h2>
+        <p class="text-xs text-slate-500 mb-3">每行輸入一位同學，格式為「座號,姓名」（系統將自動產生隨機綁定碼，不會覆蓋已存在的同學）。</p>
+        <textarea id="batch-input" rows="4" placeholder="02,王小明&#10;03,陳小美&#10;04,林大同"
+          class="w-full p-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500 mb-2"></textarea>
+        <button id="btn-batch-import"
+          class="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white text-sm font-medium rounded-lg">
+          匯入名單並產生綁定碼
+        </button>
+      </div>
+
+      <!-- 全班名單與權限管理 -->
+      <div class="bg-white rounded-xl border border-slate-200 p-4">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="font-bold text-base">全班名單與職責設定</h2>
+          <button id="btn-refresh-users" class="text-xs text-emerald-600 font-medium">重新整理</button>
+        </div>
+        <div id="users-list" class="divide-y divide-slate-100"></div>
+      </div>
+    </section>
+
+    <!-- 懸浮發佈按鈕（僅管理員/幹部/小老師可見） -->
+    <button id="fab-add-task"
+      class="hidden fixed bottom-6 right-6 bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-3 rounded-full shadow-lg font-semibold text-sm flex items-center gap-1.5 z-30">
+      <span>＋ 發佈作業 / 公告</span>
+    </button>
+  </div>
+
+  <!-- 彈窗：新增／編輯作業 -->
+  <div id="task-modal" class="hidden fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-40">
+    <div class="bg-white rounded-2xl w-full max-w-md p-5 max-h-[90vh] overflow-y-auto">
+      <h2 id="task-modal-title" class="text-lg font-bold mb-4">發佈新項目</h2>
+      <form id="task-form" class="space-y-3.5">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">類型</label>
+            <select id="task-type" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
+              <option value="homework">作業繳交</option>
+              <option value="notice">注意事項</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-xs font-medium text-slate-600 mb-1">科目／職責分類</label>
+            <select id="task-category" required class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"></select>
+          </div>
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">標題</label>
+          <input type="text" id="task-title" required placeholder="例：習作第 3 章、班費收繳提醒"
+            class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">繳交期限／活動日期（選填）</label>
+          <input type="date" id="task-due" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">詳細說明</label>
+          <textarea id="task-desc" rows="4" placeholder="填寫頁數、繳交地點、注意事項等..."
+            class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm"></textarea>
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" id="btn-close-task-modal" class="px-4 py-2 text-sm text-slate-600 bg-slate-100 rounded-lg">取消</button>
+          <button type="submit" class="px-4 py-2 text-sm text-white bg-emerald-600 rounded-lg font-medium">儲存發佈</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 彈窗：設定同學權限 -->
+  <div id="perm-modal" class="hidden fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-40">
+    <div class="bg-white rounded-2xl w-full max-w-md p-5 max-h-[90vh] overflow-y-auto">
+      <h2 id="perm-modal-title" class="text-lg font-bold mb-4">設定權限</h2>
+      <form id="perm-form" class="space-y-4">
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">帳號角色</label>
+          <select id="perm-role" class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm">
+            <option value="student">一般同學（僅檢視）</option>
+            <option value="editor">幹部／小老師（依勾選科目發佈）</option>
+            <option value="admin">系統管理員（全站最高權限）</option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-xs font-medium text-slate-600 mb-1">顯示職稱（多項請用逗號分隔）</label>
+          <input type="text" id="perm-titles" placeholder="例：學藝股長, 英文小老師"
+            class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+        </div>
+        <div id="perm-tags-wrapper">
+          <label class="block text-xs font-medium text-slate-600 mb-2">可發佈的科目／分類權限</label>
+          <div id="perm-tags-checkboxes" class="grid grid-cols-2 gap-2"></div>
+        </div>
+        <div class="flex justify-end gap-2 pt-2">
+          <button type="button" id="btn-close-perm-modal" class="px-4 py-2 text-sm text-slate-600 bg-slate-100 rounded-lg">取消</button>
+          <button type="submit" class="px-4 py-2 text-sm text-white bg-emerald-600 rounded-lg font-medium">儲存權限</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
