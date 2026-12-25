@@ -144,17 +144,24 @@ async function init() {
 
 $("bind-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const studentId = $("bind-student-id").value.trim();
+  let studentId = $("bind-student-id").value.trim();
   const inputCode = $("bind-code").value.trim().toUpperCase();
   const errEl = $("bind-error");
   errEl.classList.add("hidden");
 
   try {
-    const userRef = doc(db, "users", studentId);
-    const userSnap = await getDoc(userRef);
+    let userRef = doc(db, "users", studentId);
+    let userSnap = await getDoc(userRef);
+
+    // 防呆：若輸入 1~9 查無資料，自動補 0（例：5 -> 05）再查一次
+    if (!userSnap.exists() && /^\d$/.test(studentId)) {
+      studentId = studentId.padStart(2, "0");
+      userRef = doc(db, "users", studentId);
+      userSnap = await getDoc(userRef);
+    }
 
     if (!userSnap.exists()) {
-      errEl.textContent = "查無此座號，請確認輸入是否正確（例如兩位數 01）。";
+      errEl.textContent = "查無此座號，請確認輸入是否正確。";
       errEl.classList.remove("hidden");
       return;
     }
@@ -167,7 +174,7 @@ $("bind-form").addEventListener("submit", async (e) => {
     }
 
     if ((data.bindCode || "").toUpperCase() !== inputCode) {
-      errEl.textContent = "綁定碼錯誤，請向管理員確認。";
+      errEl.textContent = "學號（綁定碼）錯誤，請確認輸入是否正確。";
       errEl.classList.remove("hidden");
       return;
     }
@@ -495,7 +502,6 @@ $("tab-admin").addEventListener("click", () => switchTab("admin"));
 
 function switchTab(tab) {
   const isAdmin = currentUser && currentUser.role === "admin";
-  // 非管理員一律強制鎖定在作業公告頁
   const isTasks = !isAdmin || tab === "tasks";
 
   $("tasks-section").classList.toggle("hidden", !isTasks);
@@ -569,36 +575,61 @@ function renderUsers() {
 
 $("btn-refresh-users").addEventListener("click", loadUsers);
 
+// 支援「座號,學號,姓名」（用學號當綁定碼，並批次更新未綁定同學）與「座號,姓名」
 $("btn-batch-import").addEventListener("click", async () => {
   if (!currentUser || currentUser.role !== "admin") return;
   const raw = $("batch-input").value.trim();
   if (!raw) return;
 
   const lines = raw.split(/\r?\n/);
-  let count = 0;
+  let added = 0;
+  let updated = 0;
 
   for (const line of lines) {
     const parts = line.split(/[,\t\s]+/).map((s) => s.trim()).filter(Boolean);
     if (parts.length < 2) continue;
-    const [seatId, name] = parts;
+
+    const seatId = /^\d+$/.test(parts[0]) ? parts[0].padStart(2, "0") : parts[0];
+    let studentNumber = "";
+    let name = "";
+
+    if (parts.length >= 3) {
+      studentNumber = parts[1].toUpperCase();
+      name = parts[2];
+    } else {
+      name = parts[1];
+    }
 
     const ref = doc(db, "users", seatId);
-    const exists = await getDoc(ref);
-    if (exists.exists()) continue;
+    const snap = await getDoc(ref);
+
+    if (snap.exists()) {
+      if (studentNumber) {
+        const existing = snap.data();
+        const patch = { studentNumber };
+        if (!existing.lineUserId) {
+          patch.bindCode = studentNumber;
+          updated++;
+        }
+        await updateDoc(ref, patch);
+      }
+      continue;
+    }
 
     await setDoc(ref, {
       name,
-      bindCode: generateBindCode(),
+      studentNumber,
+      bindCode: studentNumber || generateBindCode(),
       lineUserId: "",
       role: "student",
       titles: [],
       allowedTags: []
     });
-    count++;
+    added++;
   }
 
   $("batch-input").value = "";
-  alert(`成功匯入 ${count} 位新同學！`);
+  alert(`處理完成！新增 ${added} 位，已將 ${updated} 位未綁定同學的綁定碼改為學號。`);
   await loadUsers();
 });
 
@@ -613,11 +644,12 @@ $("users-list").addEventListener("click", async (e) => {
   if (uaction === "edit-perm") {
     openPermModal(user);
   } else if (uaction === "unbind") {
-    if (!confirm(`確定要解除「${user.id} ${user.name}」的 LINE 綁定並重新產生綁定碼嗎？`)) return;
+    const nextCode = user.studentNumber || generateBindCode();
+    if (!confirm(`確定要解除「${user.id} ${user.name}」的 LINE 綁定嗎？（解除後綁定碼將重設為 ${nextCode}）`)) return;
     await updateDoc(doc(db, "users", uid), {
       lineUserId: "",
       lineDisplayName: "",
-      bindCode: generateBindCode()
+      bindCode: nextCode
     });
     await loadUsers();
   } else if (uaction === "delete-user") {
