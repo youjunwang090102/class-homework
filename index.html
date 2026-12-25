@@ -35,8 +35,8 @@
             class="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500" />
         </div>
         <div>
-          <label class="block text-sm font-medium mb-1">一次性綁定碼</label>
-          <input type="text" id="bind-code" required placeholder="請輸入管理員提供的綁定碼"
+          <label class="block text-sm font-medium mb-1">綁定代碼</label>
+          <input type="text" id="bind-code" required placeholder="請輸入綁定碼（學號）"
             class="w-full px-3 py-2 border border-slate-300 rounded-lg uppercase focus:outline-none focus:ring-2 focus:ring-emerald-500" />
         </div>
         <p id="bind-error" class="text-sm text-red-600 hidden"></p>
@@ -201,7 +201,7 @@
       document.getElementById("loading-text").textContent = "執行錯誤：" + (e.reason?.message || e.reason);
     });
   </script>
-  <script type="module" src="./app.js?v=4"
+  <script type="module" src="./app.js?v=5"
     onerror="document.getElementById('loading-text').textContent='無法載入 app.js，請檢查檔名是否正確'">
   </script>
 </body>
