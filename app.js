@@ -18,6 +18,9 @@ const firebaseConfig = {
   appId: "1:899137702570:web:212e608276a4cf4ed6ded3"
 };
 
+// 導師專區（1 項）
+const TEACHER_TAGS = ["導師"];
+
 // 班級幹部（14 項）
 const OFFICER_TAGS = [
   "班長", "副班長", "風紀", "總務",
@@ -32,7 +35,7 @@ const SUBJECT_TAGS = [
   "數位科技", "金融", "商專", "程專", "商概"
 ];
 
-const AVAILABLE_TAGS = [...OFFICER_TAGS, ...SUBJECT_TAGS];
+const AVAILABLE_TAGS = [...TEACHER_TAGS, ...OFFICER_TAGS, ...SUBJECT_TAGS];
 
 // ==========================================
 // 2. 初始化與全域狀態
@@ -95,7 +98,11 @@ function toggleCompletedId(taskId) {
 
 function getAllowedCategories() {
   if (!currentUser) return [];
-  if (currentUser.role === "admin" || (currentUser.allowedTags || []).includes("ALL")) {
+  if (
+    currentUser.role === "admin" ||
+    currentUser.role === "teacher" ||
+    (currentUser.allowedTags || []).includes("ALL")
+  ) {
     return AVAILABLE_TAGS;
   }
   return (currentUser.allowedTags || []).filter((t) => AVAILABLE_TAGS.includes(t));
@@ -103,7 +110,7 @@ function getAllowedCategories() {
 
 function canEditCategory(category) {
   if (!currentUser) return false;
-  if (currentUser.role === "admin") return true;
+  if (currentUser.role === "admin" || currentUser.role === "teacher") return true;
   return getAllowedCategories().includes(category);
 }
 
@@ -153,22 +160,29 @@ $("bind-form").addEventListener("submit", async (e) => {
     let userRef = doc(db, "users", studentId);
     let userSnap = await getDoc(userRef);
 
-    // 防呆：若輸入 1~9 查無資料，自動補 0（例：5 -> 05）再查一次
+    // 防呆：輸入單位數（如 0 或 5）自動補 0（00 或 05）再查一次
     if (!userSnap.exists() && /^\d$/.test(studentId)) {
       studentId = studentId.padStart(2, "0");
       userRef = doc(db, "users", studentId);
       userSnap = await getDoc(userRef);
     }
 
+    // 防呆：若使用英數代碼（如 t01），嘗試轉大寫再查一次
+    if (!userSnap.exists() && studentId !== studentId.toUpperCase()) {
+      studentId = studentId.toUpperCase();
+      userRef = doc(db, "users", studentId);
+      userSnap = await getDoc(userRef);
+    }
+
     if (!userSnap.exists()) {
-      errEl.textContent = "查無此座號，請確認輸入是否正確。";
+      errEl.textContent = "查無此座號／編號，請確認輸入是否正確。";
       errEl.classList.remove("hidden");
       return;
     }
 
     const data = userSnap.data();
     if (data.lineUserId) {
-      errEl.textContent = "此座號已綁定其他 LINE 帳號，若有誤請聯繫管理員解綁。";
+      errEl.textContent = "此帳號已綁定其他 LINE 帳號，若有誤請聯繫管理員解綁。";
       errEl.classList.remove("hidden");
       return;
     }
@@ -207,11 +221,26 @@ async function enterApp() {
   $("app-view").classList.remove("hidden");
   $("user-avatar").src = lineProfile.pictureUrl || "";
   $("user-name").textContent = currentUser.name;
-  $("user-seat").textContent = `${currentUser.id} 號`;
 
+  // 導師或編號 00 / 非純數字編號不顯示「號」
+  const isTeacherLike =
+    currentUser.role === "teacher" ||
+    currentUser.id === "00" ||
+    (currentUser.titles || []).includes("導師");
+
+  if (isTeacherLike) {
+    $("user-seat").textContent = "師長";
+    $("user-seat").className = "text-xs px-1.5 py-0.5 bg-purple-100 text-purple-700 font-semibold rounded";
+  } else if (/^\d+$/.test(currentUser.id)) {
+    $("user-seat").textContent = `${currentUser.id} 號`;
+  } else {
+    $("user-seat").textContent = currentUser.id;
+  }
+
+  const defaultTitle = currentUser.role === "teacher" ? "班級導師" : "一般同學";
   const titlesText = (currentUser.titles && currentUser.titles.length > 0)
     ? currentUser.titles.join("・")
-    : "一般同學";
+    : defaultTitle;
   $("user-titles").textContent = titlesText;
 
   if (currentUser.role === "admin") {
@@ -234,6 +263,7 @@ function renderCategoryFilters() {
   const container = $("category-filters");
   const filterItems = [
     { key: "ALL", label: "全部" },
+    { key: "導師", label: "導師" },
     { key: "GROUP_SUBJECT", label: "全部科目" },
     { key: "GROUP_OFFICER", label: "全部班務" },
     ...SUBJECT_TAGS.map((t) => ({ key: t, label: t })),
@@ -242,13 +272,14 @@ function renderCategoryFilters() {
 
   container.innerHTML = filterItems.map(({ key, label }) => {
     const active = currentFilter === key;
+    const activeColor = key === "導師" ? "bg-purple-600 text-white shadow-sm" : "bg-emerald-600 text-white shadow-sm";
+    const idleColor = key === "導師"
+      ? "bg-purple-50 text-purple-700 border border-purple-200 hover:bg-purple-100"
+      : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-100";
+
     return `
       <button data-filter="${escapeHtml(key)}"
-        class="px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition ${
-          active
-            ? "bg-emerald-600 text-white shadow-sm"
-            : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-100"
-        }">
+        class="px-3.5 py-1.5 rounded-full text-xs font-medium whitespace-nowrap transition ${active ? activeColor : idleColor}">
         ${escapeHtml(label)}
       </button>
     `;
@@ -337,13 +368,20 @@ function renderTasks() {
     const isDone = completedIds.includes(t.id);
     const isPast = t.dueDate && t.dueDate < today;
     const editable = canEditCategory(t.category);
+    const isTeacherTag = TEACHER_TAGS.includes(t.category);
     const isOfficerTag = OFFICER_TAGS.includes(t.category);
-    const catBadgeColor = isOfficerTag ? "bg-sky-600 text-white" : "bg-emerald-600 text-white";
+
+    const catBadgeColor = isTeacherTag
+      ? "bg-purple-600 text-white"
+      : (isOfficerTag ? "bg-sky-600 text-white" : "bg-emerald-600 text-white");
+    const cardBorder = isTeacherTag && !isDone && !isPast
+      ? "border-purple-200"
+      : "border-slate-200";
     const typeLabel = t.type === "notice" ? "注意事項" : "作業";
     const typeColor = t.type === "notice" ? "bg-indigo-50 text-indigo-700" : "bg-slate-100 text-slate-700";
 
     return `
-      <div class="bg-white rounded-xl border border-slate-200 p-4 transition ${isDone || isPast ? "opacity-65" : "shadow-sm"}">
+      <div class="bg-white rounded-xl border ${cardBorder} p-4 transition ${isDone || isPast ? "opacity-65" : "shadow-sm"}">
         <div class="flex items-start gap-3">
           <input type="checkbox" data-action="toggle-done" data-id="${escapeHtml(t.id)}" ${isDone ? "checked" : ""}
             class="mt-1 w-4 h-4 rounded text-emerald-600 cursor-pointer" />
@@ -426,10 +464,16 @@ function openTaskModal(task = null) {
   editingTaskId = task ? task.id : null;
   $("task-modal-title").textContent = task ? "編輯項目" : "發佈新作業／公告";
 
+  const allowedTeachers = allowed.filter((t) => TEACHER_TAGS.includes(t));
   const allowedSubjects = allowed.filter((t) => SUBJECT_TAGS.includes(t));
   const allowedOfficers = allowed.filter((t) => OFFICER_TAGS.includes(t));
 
   let optionsHtml = "";
+  if (allowedTeachers.length > 0) {
+    optionsHtml += `<optgroup label="導師專區">${
+      allowedTeachers.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join("")
+    }</optgroup>`;
+  }
   if (allowedSubjects.length > 0) {
     optionsHtml += `<optgroup label="各科小老師">${
       allowedSubjects.map((t) => `<option value="${escapeHtml(t)}">${escapeHtml(t)}</option>`).join("")
@@ -442,11 +486,17 @@ function openTaskModal(task = null) {
   }
   $("task-category").innerHTML = optionsHtml;
 
-  const defaultCat = task ? task.category : (allowedSubjects[0] || allowedOfficers[0]);
+  // 導師新增時預設選「導師」；其他人新增時優先選科目或幹部，避免誤選導師
+  const defaultCat = task
+    ? task.category
+    : (currentUser.role === "teacher" && allowedTeachers.length > 0
+        ? allowedTeachers[0]
+        : (allowedSubjects[0] || allowedOfficers[0] || allowedTeachers[0]));
+
   $("task-category").value = defaultCat;
   $("task-type").value = task
     ? task.type
-    : (OFFICER_TAGS.includes(defaultCat) ? "notice" : "homework");
+    : ((OFFICER_TAGS.includes(defaultCat) || TEACHER_TAGS.includes(defaultCat)) ? "notice" : "homework");
   $("task-title").value = task ? task.title : "";
   $("task-due").value = task ? (task.dueDate || "") : "";
   $("task-desc").value = task ? (task.description || "") : "";
@@ -457,7 +507,7 @@ function openTaskModal(task = null) {
 $("task-category").addEventListener("change", () => {
   if (editingTaskId) return;
   const cat = $("task-category").value;
-  $("task-type").value = OFFICER_TAGS.includes(cat) ? "notice" : "homework";
+  $("task-type").value = (OFFICER_TAGS.includes(cat) || TEACHER_TAGS.includes(cat)) ? "notice" : "homework";
 });
 
 $("fab-add-task").addEventListener("click", () => openTaskModal(null));
@@ -471,6 +521,10 @@ $("task-form").addEventListener("submit", async (e) => {
     return;
   }
 
+  const authorTitles = (currentUser.titles && currentUser.titles.length > 0)
+    ? currentUser.titles.join("・")
+    : (currentUser.role === "teacher" ? "導師" : "");
+
   const payload = {
     type: $("task-type").value,
     category,
@@ -479,7 +533,7 @@ $("task-form").addEventListener("submit", async (e) => {
     description: $("task-desc").value.trim(),
     authorId: currentUser.id,
     authorName: currentUser.name,
-    authorTitles: (currentUser.titles || []).join("・"),
+    authorTitles,
     updatedAt: serverTimestamp()
   };
 
@@ -538,9 +592,14 @@ function renderUsers() {
       ? `<span class="text-xs px-2 py-0.5 rounded bg-emerald-100 text-emerald-700 font-medium">已綁定</span>`
       : `<span class="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-600">未綁定・代碼：<strong class="select-all text-slate-800">${escapeHtml(u.bindCode)}</strong></span>`;
 
-    const roleMap = { admin: "管理員", editor: "幹部/小老師", student: "一般同學" };
-    const tagsInfo = u.role === "admin"
-      ? "全部權限"
+    const roleMap = {
+      admin: "管理員",
+      teacher: "導師",
+      editor: "幹部/小老師",
+      student: "一般同學"
+    };
+    const tagsInfo = (u.role === "admin" || u.role === "teacher")
+      ? "全部權限（含導師專區）"
       : (u.allowedTags && u.allowedTags.length > 0 ? u.allowedTags.join("、") : "無發佈權限");
 
     return `
@@ -575,7 +634,7 @@ function renderUsers() {
 
 $("btn-refresh-users").addEventListener("click", loadUsers);
 
-// 支援「座號,學號,姓名」（用學號當綁定碼，並批次更新未綁定同學）與「座號,姓名」
+// 支援「座號,學號/綁定碼,姓名」與「座號,姓名」
 $("btn-batch-import").addEventListener("click", async () => {
   if (!currentUser || currentUser.role !== "admin") return;
   const raw = $("batch-input").value.trim();
@@ -589,7 +648,7 @@ $("btn-batch-import").addEventListener("click", async () => {
     const parts = line.split(/[,\t\s]+/).map((s) => s.trim()).filter(Boolean);
     if (parts.length < 2) continue;
 
-    const seatId = /^\d+$/.test(parts[0]) ? parts[0].padStart(2, "0") : parts[0];
+    const seatId = /^\d+$/.test(parts[0]) ? parts[0].padStart(2, "0") : parts[0].toUpperCase();
     let studentNumber = "";
     let name = "";
 
@@ -629,7 +688,7 @@ $("btn-batch-import").addEventListener("click", async () => {
   }
 
   $("batch-input").value = "";
-  alert(`處理完成！新增 ${added} 位，已將 ${updated} 位未綁定同學的綁定碼改為學號。`);
+  alert(`處理完成！新增 ${added} 位，更新 ${updated} 位未綁定代碼。`);
   await loadUsers();
 });
 
@@ -659,6 +718,18 @@ $("users-list").addEventListener("click", async (e) => {
   }
 });
 
+// 動態補上「導師」角色選項（不須改動 index.html 的表單結構）
+function ensureTeacherRoleOption() {
+  const select = $("perm-role");
+  if (!select.querySelector('option[value="teacher"]')) {
+    const opt = document.createElement("option");
+    opt.value = "teacher";
+    opt.textContent = "導師（導師專區＋全站發佈，無後台）";
+    const adminOpt = select.querySelector('option[value="admin"]');
+    select.insertBefore(opt, adminOpt);
+  }
+}
+
 function togglePermTagsVisibility() {
   const role = $("perm-role").value;
   $("perm-tags-wrapper").classList.toggle("hidden", role !== "editor");
@@ -668,6 +739,8 @@ $("perm-role").addEventListener("change", togglePermTagsVisibility);
 
 function openPermModal(user) {
   if (!currentUser || currentUser.role !== "admin") return;
+  ensureTeacherRoleOption();
+
   editingUserId = user.id;
   $("perm-modal-title").textContent = `設定權限：${user.id} ${user.name}`;
   $("perm-role").value = user.role || "student";
@@ -683,7 +756,11 @@ function openPermModal(user) {
   `;
 
   $("perm-tags-checkboxes").innerHTML = `
-    <div class="col-span-2 text-xs font-bold text-sky-700 bg-sky-50 px-2.5 py-1 rounded">
+    <div class="col-span-2 text-xs font-bold text-purple-700 bg-purple-50 px-2.5 py-1 rounded">
+      導師專區（1 項）
+    </div>
+    ${TEACHER_TAGS.map(renderCheckbox).join("")}
+    <div class="col-span-2 text-xs font-bold text-sky-700 bg-sky-50 px-2.5 py-1 rounded mt-2">
       班級幹部（14 項）
     </div>
     ${OFFICER_TAGS.map(renderCheckbox).join("")}
@@ -712,16 +789,22 @@ $("perm-form").addEventListener("submit", async (e) => {
   const checkedTags = Array.from(document.querySelectorAll('input[name="perm-tag"]:checked'))
     .map((cb) => cb.value);
 
-  if (role === "editor" && titles.length === 0 && checkedTags.length > 0) {
+  if (role === "teacher" && titles.length === 0) {
+    titles = ["導師"];
+  } else if (role === "editor" && titles.length === 0 && checkedTags.length > 0) {
     titles = checkedTags.map((tag) =>
       SUBJECT_TAGS.includes(tag) ? `${tag}小老師` : tag
     );
   }
 
+  const allowedTags = (role === "admin" || role === "teacher")
+    ? ["ALL"]
+    : (role === "editor" ? checkedTags : []);
+
   await updateDoc(doc(db, "users", editingUserId), {
     role,
     titles: role === "student" ? [] : titles,
-    allowedTags: role === "admin" ? ["ALL"] : (role === "editor" ? checkedTags : [])
+    allowedTags
   });
 
   $("perm-modal").classList.add("hidden");
