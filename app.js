@@ -20,11 +20,12 @@ const firebaseConfig = {
 
 // 快取時間（3 分鐘內重開或切換分頁不重複消耗 Firestore 讀取）
 const CACHE_TTL_MS = 3 * 60 * 1000;
+const FRESH_BADGE_MS = 24 * 60 * 60 * 1000; // NEW / 已更新 顯示時效（24 小時）
 const PAST_FETCH_LIMIT = 30;
 
 // 時間區間定義
 const TIME_RANGES = [
-  { key: "week", label: "未來一週", hint: "未來 7 天＋常駐公告" },
+  { key: "week", label: "未來一週", hint: "置頂＋未來 7 天＋常駐公告" },
   { key: "month", label: "未來一月", hint: "第 8～30 天排程" },
   { key: "later", label: "一個月後", hint: "31 天以後遠期排程" },
   { key: "past", label: "已過期", hint: `僅顯示最近 ${PAST_FETCH_LIMIT} 筆歷史紀錄` }
@@ -78,7 +79,7 @@ function escapeHtml(str = "") {
     .replace(/'/g, "&#039;");
 }
 
-// 取得本地偏移日期字串 YYYY-MM-DD（不依賴瀏覽器語系）
+// 取得本地偏移日期字串 YYYY-MM-DD
 function getDateOffsetStr(days = 0) {
   const d = new Date();
   d.setDate(d.getDate() + days);
@@ -92,9 +93,19 @@ function getTodayStr() {
   return getDateOffsetStr(0);
 }
 
-// 判斷某個日期屬於哪個時間區間
-function getRangeForDate(dueDate) {
-  if (!dueDate) return "week";
+function getWeekdayChar(dateStr) {
+  const days = ["日", "一", "二", "三", "四", "五", "六"];
+  return days[new Date(dateStr + "T00:00:00").getDay()];
+}
+
+function formatShortDate(dateStr) {
+  const parts = String(dateStr).split("-");
+  if (parts.length !== 3) return dateStr;
+  return `${Number(parts[1])}/${Number(parts[2])}（${getWeekdayChar(dateStr)}）`;
+}
+
+function getRangeForDate(dueDate, pinned = false) {
+  if (pinned || !dueDate) return "week";
   const today = getDateOffsetStr(0);
   const weekEnd = getDateOffsetStr(7);
   const monthEnd = getDateOffsetStr(30);
@@ -103,6 +114,26 @@ function getRangeForDate(dueDate) {
   if (dueDate <= weekEnd) return "week";
   if (dueDate <= monthEnd) return "month";
   return "later";
+}
+
+// 相容 Firestore Timestamp 與 localStorage 序列化後的物件
+function toMillis(ts) {
+  if (!ts) return 0;
+  if (typeof ts === "number") return ts;
+  if (typeof ts.toMillis === "function") return ts.toMillis();
+  if (typeof ts.seconds === "number") return ts.seconds * 1000;
+  return 0;
+}
+
+function normalizeTaskDoc(d) {
+  const data = d.data();
+  return {
+    id: d.id,
+    ...data,
+    pinned: Boolean(data.pinned),
+    createdAtMs: toMillis(data.createdAt),
+    updatedAtMs: toMillis(data.updatedAt)
+  };
 }
 
 function generateBindCode() {
@@ -153,9 +184,13 @@ function canEditCategory(category) {
   return getAllowedCategories().includes(category);
 }
 
-// 本機區間快取讀寫
+function canPinTasks() {
+  return Boolean(currentUser && (currentUser.role === "admin" || currentUser.role === "teacher"));
+}
+
+// 本機區間快取讀寫（v2 含置頂與建立時間毫秒值）
 function getCacheKey(range) {
-  return `tasks_range_cache_v1_${range}`;
+  return `tasks_range_cache_v2_${range}`;
 }
 
 function readRangeCache(range) {
@@ -308,7 +343,7 @@ function ensureTimeRangeUI() {
   if (!$("time-range-tabs")) {
     const wrapper = document.createElement("div");
     wrapper.id = "time-range-tabs";
-    wrapper.className = "grid grid-cols-4 gap-1.5 bg-slate-200/70 p-1 rounded-xl mb-3";
+    wrapper.className = "grid grid-cols-4 gap-1.5 bg-slate-200/70 p-1 rounded-xl mb-2.5";
     filtersEl.parentNode.insertBefore(wrapper, filtersEl);
 
     wrapper.addEventListener("click", (e) => {
@@ -322,7 +357,22 @@ function ensureTimeRangeUI() {
     });
   }
 
-  // 在項目統計列補上「重新整理」按鈕（可略過 3 分鐘快取即時更新）
+  // 一鍵轉傳「今天回家要寫要讀（明天作業與考試）」快捷按鈕
+  if (!$("btn-share-tomorrow")) {
+    const digestBtn = document.createElement("button");
+    digestBtn.id = "btn-share-tomorrow";
+    digestBtn.type = "button";
+    digestBtn.className =
+      "w-full mb-3 py-2.5 px-3.5 rounded-xl bg-slate-800 hover:bg-slate-900 active:scale-[0.99] text-white text-xs font-semibold flex items-center justify-between shadow-sm transition";
+    digestBtn.innerHTML = `
+      <span>🎒 一鍵轉傳「今天回家要寫＆要讀」卡片</span>
+      <span class="text-slate-300 font-normal">明天作業・考試 ➔</span>
+    `;
+    digestBtn.addEventListener("click", shareTomorrowStudyCard);
+    filtersEl.parentNode.insertBefore(digestBtn, filtersEl);
+  }
+
+  // 在項目統計列補上「重新整理」按鈕
   const countEl = $("task-count");
   if (countEl && !$("btn-refresh-tasks")) {
     const refreshBtn = document.createElement("button");
@@ -440,7 +490,7 @@ $("category-filters").addEventListener("click", (e) => {
 
 $("toggle-hide-done").addEventListener("change", renderTasks);
 
-// 依時間區間向 Firestore 按需查詢（節省讀取額度）
+// 依時間區間向 Firestore 按需查詢（皆為單欄位查詢，免建複合索引）
 async function fetchTasksByRange(range) {
   const tasksCol = collection(db, "tasks");
   const today = getDateOffsetStr(0);
@@ -448,14 +498,16 @@ async function fetchTasksByRange(range) {
   const monthEnd = getDateOffsetStr(30);
 
   if (range === "week") {
-    // 未來 7 天（含今天）＋ 常駐公告（dueDate 為空字串）
-    const [undatedSnap, weekSnap] = await Promise.all([
+    // 所有置頂項目 ＋ 常駐公告 ＋ 未來 7 天（含今天）
+    const [pinnedSnap, undatedSnap, weekSnap] = await Promise.all([
+      getDocs(query(tasksCol, where("pinned", "==", true))),
       getDocs(query(tasksCol, where("dueDate", "==", ""))),
       getDocs(query(tasksCol, where("dueDate", ">=", today), where("dueDate", "<=", weekEnd)))
     ]);
     const map = new Map();
-    undatedSnap.docs.forEach((d) => map.set(d.id, { id: d.id, ...d.data() }));
-    weekSnap.docs.forEach((d) => map.set(d.id, { id: d.id, ...d.data() }));
+    pinnedSnap.docs.forEach((d) => map.set(d.id, normalizeTaskDoc(d)));
+    undatedSnap.docs.forEach((d) => map.set(d.id, normalizeTaskDoc(d)));
+    weekSnap.docs.forEach((d) => map.set(d.id, normalizeTaskDoc(d)));
     return Array.from(map.values());
   }
 
@@ -463,15 +515,14 @@ async function fetchTasksByRange(range) {
     const snap = await getDocs(
       query(tasksCol, where("dueDate", ">", weekEnd), where("dueDate", "<=", monthEnd))
     );
-    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    return snap.docs.map(normalizeTaskDoc);
   }
 
   if (range === "later") {
     const snap = await getDocs(query(tasksCol, where("dueDate", ">", monthEnd)));
-    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+    return snap.docs.map(normalizeTaskDoc);
   }
 
-  // past：已過期（排除空字串常駐公告，由最近過期往前取最多 30 筆）
   const snap = await getDocs(
     query(
       tasksCol,
@@ -481,7 +532,7 @@ async function fetchTasksByRange(range) {
       limit(PAST_FETCH_LIMIT)
     )
   );
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  return snap.docs.map(normalizeTaskDoc);
 }
 
 async function loadTasksForRange(range = currentTimeRange, forceRefresh = false) {
@@ -505,7 +556,6 @@ async function loadTasksForRange(range = currentTimeRange, forceRefresh = false)
 
   try {
     const items = await fetchTasksByRange(range);
-    // 避免快速切換分頁時舊請求蓋掉新畫面
     if (reqId !== loadRequestSeq) return;
 
     writeRangeCache(range, items);
@@ -519,6 +569,20 @@ async function loadTasksForRange(range = currentTimeRange, forceRefresh = false)
         載入失敗：${escapeHtml(err.message)}
       </div>`;
   }
+}
+
+function getFreshnessBadge(task) {
+  const now = Date.now();
+  const createdMs = task.createdAtMs || toMillis(task.createdAt);
+  const updatedMs = task.updatedAtMs || toMillis(task.updatedAt);
+
+  if (createdMs && now - createdMs < FRESH_BADGE_MS) {
+    return `<span class="text-[11px] px-1.5 py-0.5 rounded bg-red-500 text-white font-bold tracking-wide">NEW</span>`;
+  }
+  if (updatedMs && now - updatedMs < FRESH_BADGE_MS && (!createdMs || updatedMs - createdMs > 60000)) {
+    return `<span class="text-[11px] px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 font-bold">已更新</span>`;
+  }
+  return "";
 }
 
 function getDueBadge(dueDate, type) {
@@ -570,7 +634,12 @@ function renderTasks() {
     return true;
   });
 
+  // 置頂項目一律優先排在最上方，其餘依日期排序
   filtered.sort((a, b) => {
+    const aPinned = Boolean(a.pinned);
+    const bPinned = Boolean(b.pinned);
+    if (aPinned !== bPinned) return aPinned ? -1 : 1;
+
     if (currentTimeRange === "past") {
       return (b.dueDate || "").localeCompare(a.dueDate || "");
     }
@@ -589,9 +658,12 @@ function renderTasks() {
     return;
   }
 
+  const allowPin = canPinTasks();
+
   $("tasks-list").innerHTML = filtered.map((t) => {
     const isDone = completedIds.includes(t.id);
     const isPast = t.dueDate && t.dueDate < today;
+    const isPinned = Boolean(t.pinned);
     const editable = canEditCategory(t.category);
     const isTeacherTag = TEACHER_TAGS.includes(t.category);
     const isOfficerTag = OFFICER_TAGS.includes(t.category);
@@ -603,7 +675,8 @@ function renderTasks() {
 
     let cardBorder = "border-slate-200";
     if (!isDone && !isPast) {
-      if (isExam) cardBorder = "border-rose-200";
+      if (isPinned) cardBorder = "border-amber-300 ring-1 ring-amber-200/70";
+      else if (isExam) cardBorder = "border-rose-200";
       else if (isTeacherTag) cardBorder = "border-purple-200";
     }
 
@@ -621,6 +694,8 @@ function renderTasks() {
             class="mt-1 w-4 h-4 rounded text-emerald-600 cursor-pointer" />
           <div class="flex-1 min-w-0">
             <div class="flex flex-wrap items-center gap-1.5 mb-1.5">
+              ${isPinned ? `<span class="text-xs px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">📌 置頂</span>` : ""}
+              ${getFreshnessBadge(t)}
               <span class="text-xs px-2 py-0.5 rounded font-semibold ${catBadgeColor}">${escapeHtml(t.category)}</span>
               <span class="text-xs px-2 py-0.5 rounded ${typeColor}">${typeLabel}</span>
               ${getDueBadge(t.dueDate, t.type)}
@@ -632,8 +707,11 @@ function renderTasks() {
 
             <div class="flex flex-wrap items-center justify-between gap-2 mt-3 pt-2.5 border-t border-slate-100 text-xs text-slate-400">
               <span>發佈者：${escapeHtml(t.authorName || "")}${t.authorTitles ? `（${escapeHtml(t.authorTitles)}）` : ""}</span>
-              <div class="flex items-center gap-3">
+              <div class="flex flex-wrap items-center gap-3">
                 <button data-action="share-task" data-id="${escapeHtml(t.id)}" class="text-emerald-600 hover:underline font-medium">轉傳群組</button>
+                ${allowPin ? `
+                  <button data-action="toggle-pin" data-id="${escapeHtml(t.id)}" class="text-amber-600 hover:underline font-medium">${isPinned ? "取消置頂" : "置頂"}</button>
+                ` : ""}
                 ${editable ? `
                   <button data-action="edit-task" data-id="${escapeHtml(t.id)}" class="text-blue-600 hover:underline font-medium">編輯</button>
                   <button data-action="delete-task" data-id="${escapeHtml(t.id)}" class="text-red-500 hover:underline font-medium">刪除</button>
@@ -656,6 +734,11 @@ $("tasks-list").addEventListener("click", async (e) => {
 
   if (action === "toggle-done") {
     toggleCompletedId(id);
+  } else if (action === "toggle-pin") {
+    if (!canPinTasks()) return;
+    await updateDoc(doc(db, "tasks", id), { pinned: !task.pinned });
+    clearAllRangeCache();
+    await loadTasksForRange(currentTimeRange, true);
   } else if (action === "edit-task") {
     if (!canEditCategory(task.category)) return;
     openTaskModal(task);
@@ -670,19 +753,21 @@ $("tasks-list").addEventListener("click", async (e) => {
   }
 });
 
+// ==========================================
+// 4-2. LINE Flex Message 單筆卡片與「今日回家要寫要讀」總覽卡片
+// ==========================================
 async function shareTaskToLine(task) {
   const isExam = task.type === "exam";
   const isTeacher = TEACHER_TAGS.includes(task.category);
   const isOfficer = OFFICER_TAGS.includes(task.category);
 
-  // 依類型與分類決定卡片主題色
-  let themeColor = "#059669"; // 各科作業（翠綠）
+  let themeColor = "#059669";
   if (isExam) {
-    themeColor = "#E11D48";   // 考試（玫紅）
+    themeColor = "#E11D48";
   } else if (isTeacher) {
-    themeColor = "#9333EA";   // 導師（紫）
+    themeColor = "#9333EA";
   } else if (isOfficer) {
-    themeColor = "#0284C7";   // 班級幹部（天藍）
+    themeColor = "#0284C7";
   }
 
   const typeLabelMap = {
@@ -693,9 +778,9 @@ async function shareTaskToLine(task) {
   const typeLabel = typeLabelMap[task.type] || "作業提醒";
   const categoryLabel = task.category || "班級公告";
   const safeTitle = (task.title || "").trim() || "（無標題）";
+  const headerTitle = `${task.pinned ? "📌 " : ""}【${categoryLabel}】`;
   const liffUrl = `https://liff.line.me/${LIFF_ID}`;
 
-  // 計算日期顯示與倒數顏色
   let dueDisplay = task.type === "notice" ? "常駐公告" : (isExam ? "未定考期" : "未定日期");
   let dueColor = "#475569";
 
@@ -722,7 +807,6 @@ async function shareTaskToLine(task) {
   const authorBase = task.authorName || "班級系統";
   const authorText = task.authorTitles ? `${authorBase}（${task.authorTitles}）` : authorBase;
 
-  // 組合卡片主體內容
   const bodyContents = [
     {
       type: "text",
@@ -791,17 +875,13 @@ async function shareTaskToLine(task) {
     }
   ];
 
-  // 有填寫說明才加入（LINE Flex 不允許空字串文字元件，過長則自動截斷維持卡片美觀）
   const rawDesc = (task.description || "").trim();
   if (rawDesc) {
     const trimmedDesc = rawDesc.length > 200
       ? rawDesc.slice(0, 200) + "...（請點下方按鈕查看完整內容）"
       : rawDesc;
     bodyContents.push(
-      {
-        type: "separator",
-        color: "#E2E8F0"
-      },
+      { type: "separator", color: "#E2E8F0" },
       {
         type: "text",
         text: trimmedDesc,
@@ -812,8 +892,7 @@ async function shareTaskToLine(task) {
     );
   }
 
-  // 手機通知列與聊天室預覽顯示的替代文字
-  const altText = `【${categoryLabel}・${typeLabel}】${safeTitle}${task.dueDate ? `（${task.dueDate}）` : ""}`.slice(0, 380);
+  const altText = `${headerTitle}${typeLabel}：${safeTitle}${task.dueDate ? `（${task.dueDate}）` : ""}`.slice(0, 380);
 
   const flexMessage = {
     type: "flex",
@@ -829,7 +908,7 @@ async function shareTaskToLine(task) {
         contents: [
           {
             type: "text",
-            text: `【${categoryLabel}】`,
+            text: headerTitle,
             color: "#FFFFFF",
             weight: "bold",
             size: "sm",
@@ -884,9 +963,238 @@ async function shareTaskToLine(task) {
     }
   } else {
     const dueLabel = isExam ? "📅 考試日期：" : "⏰ 期限：";
-    const fallbackMsg = `【${categoryLabel}・${typeLabel}】\n${safeTitle}${task.dueDate ? `\n${dueLabel}${task.dueDate}` : ""}${rawDesc ? `\n📌 說明：${rawDesc}` : ""}\n\n👉 查看完整列表：${liffUrl}`;
+    const fallbackMsg = `${headerTitle}${typeLabel}\n${safeTitle}${task.dueDate ? `\n${dueLabel}${task.dueDate}` : ""}${rawDesc ? `\n📌 說明：${rawDesc}` : ""}\n\n👉 查看完整列表：${liffUrl}`;
     await navigator.clipboard.writeText(fallbackMsg);
     alert("目前環境不支援直接轉傳卡片，已將文字複製到剪貼簿！");
+  }
+}
+
+// 一鍵轉傳「今天回家要寫要讀」總覽卡片（明天要收的作業與要考的範圍；週末無排程自動看下週一）
+async function shareTomorrowStudyCard() {
+  const btn = $("btn-share-tomorrow");
+  const origHtml = btn ? btn.innerHTML : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<span>正在整理明天要交的作業與考試...</span><span>⏳</span>`;
+  }
+
+  try {
+    let weekTasks = readRangeCache("week");
+    if (!weekTasks) {
+      weekTasks = await fetchTasksByRange("week");
+      writeRangeCache("week", weekTasks);
+    }
+
+    let targetDate = getDateOffsetStr(1);
+    let targetLabel = "明天";
+    const pickStudyItems = (dateStr) =>
+      weekTasks.filter((t) => t.dueDate === dateStr && (t.type === "exam" || t.type === "homework"));
+
+    let items = pickStudyItems(targetDate);
+
+    // 週五或週六點擊時，若明天沒有排程，自動改抓下週一
+    const tomorrowDay = new Date(targetDate + "T00:00:00").getDay();
+    let checkedMonday = false;
+    if (items.length === 0 && (tomorrowDay === 6 || tomorrowDay === 0)) {
+      const mondayOffset = tomorrowDay === 6 ? 3 : 2;
+      const mondayDate = getDateOffsetStr(mondayOffset);
+      const mondayItems = pickStudyItems(mondayDate);
+      checkedMonday = true;
+      if (mondayItems.length > 0) {
+        targetDate = mondayDate;
+        targetLabel = "下週一";
+        items = mondayItems;
+      }
+    }
+
+    if (items.length === 0) {
+      alert(
+        checkedMonday
+          ? "明天與下週一目前都沒有登記要交的作業或考試喔！"
+          : `明天（${formatShortDate(targetDate)}）目前沒有登記要交的作業或考試喔！`
+      );
+      return;
+    }
+
+    const exams = items.filter((t) => t.type === "exam");
+    const homeworks = items.filter((t) => t.type === "homework");
+    const liffUrl = `https://liff.line.me/${LIFF_ID}`;
+    const shortDate = formatShortDate(targetDate);
+
+    const buildItemRows = (list, accentColor) =>
+      list.slice(0, 8).map((item) => {
+        const titleLine = `【${item.category || "其他"}】${(item.title || "").trim() || "（無標題）"}`;
+        const rowContents = [
+          {
+            type: "text",
+            text: titleLine,
+            size: "sm",
+            weight: "bold",
+            color: "#0F172A",
+            wrap: true
+          }
+        ];
+        const desc = (item.description || "").trim().replace(/\s+/g, " ");
+        if (desc) {
+          rowContents.push({
+            type: "text",
+            text: desc.length > 75 ? desc.slice(0, 75) + "..." : desc,
+            size: "xs",
+            color: "#64748B",
+            wrap: true,
+            margin: "xs"
+          });
+        }
+        return {
+          type: "box",
+          layout: "vertical",
+          backgroundColor: "#F8FAFC",
+          cornerRadius: "8px",
+          paddingAll: "10px",
+          borderWidth: "1px",
+          borderColor: accentColor,
+          contents: rowContents
+        };
+      });
+
+    const bodyContents = [];
+
+    if (exams.length > 0) {
+      bodyContents.push(
+        {
+          type: "text",
+          text: `✍️ ${targetLabel}考試範圍（${exams.length} 科）`,
+          size: "xs",
+          weight: "bold",
+          color: "#E11D48"
+        },
+        ...buildItemRows(exams, "#FECDD3")
+      );
+    }
+
+    if (exams.length > 0 && homeworks.length > 0) {
+      bodyContents.push({ type: "separator", color: "#E2E8F0", margin: "md" });
+    }
+
+    if (homeworks.length > 0) {
+      bodyContents.push(
+        {
+          type: "text",
+          text: `📝 ${targetLabel}繳交作業（${homeworks.length} 項）`,
+          size: "xs",
+          weight: "bold",
+          color: "#059669",
+          margin: exams.length > 0 ? "md" : "none"
+        },
+        ...buildItemRows(homeworks, "#A7F3D0")
+      );
+    }
+
+    if (exams.length > 8 || homeworks.length > 8) {
+      bodyContents.push({
+        type: "text",
+        text: "※ 尚有更多項目，請點下方按鈕查看完整列表",
+        size: "xxs",
+        color: "#94A3B8",
+        align: "center",
+        margin: "sm"
+      });
+    }
+
+    const summaryLine = `${targetLabel} ${shortDate}｜考試 ${exams.length} 科・作業 ${homeworks.length} 項`;
+    const altText = `🎒 今日回家功課＆考試（${summaryLine}）`.slice(0, 380);
+
+    const digestFlex = {
+      type: "flex",
+      altText,
+      contents: {
+        type: "bubble",
+        header: {
+          type: "box",
+          layout: "vertical",
+          backgroundColor: "#1E293B",
+          paddingAll: "16px",
+          spacing: "xs",
+          contents: [
+            {
+              type: "text",
+              text: "🎒 今日回家功課＆考試整理",
+              color: "#FFFFFF",
+              weight: "bold",
+              size: "md"
+            },
+            {
+              type: "text",
+              text: summaryLine,
+              color: "#CBD5E1",
+              size: "xs"
+            }
+          ]
+        },
+        body: {
+          type: "box",
+          layout: "vertical",
+          spacing: "sm",
+          paddingAll: "14px",
+          contents: bodyContents
+        },
+        footer: {
+          type: "box",
+          layout: "vertical",
+          paddingAll: "12px",
+          paddingTop: "0px",
+          contents: [
+            {
+              type: "button",
+              style: "primary",
+              color: "#059669",
+              height: "sm",
+              action: {
+                type: "uri",
+                label: "打開系統勾選完成進度",
+                uri: liffUrl
+              }
+            }
+          ]
+        }
+      }
+    };
+
+    if (liff.isApiAvailable("shareTargetPicker")) {
+      try {
+        await liff.shareTargetPicker([digestFlex]);
+      } catch (err) {
+        console.error("今日功課卡片分享失敗:", err);
+        alert("卡片傳送失敗：" + err.message);
+      }
+    } else {
+      const lines = [`🎒 今日回家功課＆考試整理`, `📅 ${summaryLine}`];
+      if (exams.length > 0) {
+        lines.push("", `✍️ ${targetLabel}考試範圍：`);
+        exams.forEach((e) => {
+          const d = (e.description || "").trim();
+          lines.push(`・【${e.category}】${e.title}${d ? `（${d}）` : ""}`);
+        });
+      }
+      if (homeworks.length > 0) {
+        lines.push("", `📝 ${targetLabel}繳交作業：`);
+        homeworks.forEach((h) => {
+          const d = (h.description || "").trim();
+          lines.push(`・【${h.category}】${h.title}${d ? `（${d}）` : ""}`);
+        });
+      }
+      lines.push("", `👉 查看完整列表：${liffUrl}`);
+      await navigator.clipboard.writeText(lines.join("\n"));
+      alert("目前環境不支援直接轉傳卡片，已將今日功課清單複製到剪貼簿！");
+    }
+  } catch (err) {
+    console.error("整理今日功課失敗:", err);
+    alert("整理資料失敗：" + err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = origHtml;
+    }
   }
 }
 
@@ -904,11 +1212,32 @@ function ensureExamTypeOption() {
   }
 }
 
+function ensurePinCheckbox() {
+  if ($("task-pinned-wrapper")) return;
+  const wrapper = document.createElement("label");
+  wrapper.id = "task-pinned-wrapper";
+  wrapper.className =
+    "flex items-center gap-2 p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-900 cursor-pointer";
+  wrapper.innerHTML = `
+    <input type="checkbox" id="task-pinned" class="w-4 h-4 rounded text-amber-600 cursor-pointer" />
+    <span class="font-medium">📌 設為重要置頂（永遠固定於列表最上方）</span>
+  `;
+
+  const descEl = $("task-desc");
+  if (descEl && descEl.parentElement) {
+    descEl.parentElement.insertAdjacentElement("afterend", wrapper);
+  } else {
+    $("task-form").appendChild(wrapper);
+  }
+}
+
 function openTaskModal(task = null) {
   const allowed = getAllowedCategories();
   if (allowed.length === 0) return;
 
   ensureExamTypeOption();
+  ensurePinCheckbox();
+
   editingTaskId = task ? task.id : null;
   $("task-modal-title").textContent = task ? "編輯項目" : "發佈新作業／考試／公告";
 
@@ -948,6 +1277,10 @@ function openTaskModal(task = null) {
   $("task-due").value = task ? (task.dueDate || "") : "";
   $("task-desc").value = task ? (task.description || "") : "";
 
+  const allowPin = canPinTasks();
+  $("task-pinned-wrapper").classList.toggle("hidden", !allowPin);
+  $("task-pinned").checked = Boolean(task && task.pinned);
+
   $("task-modal").classList.remove("hidden");
 }
 
@@ -972,12 +1305,18 @@ $("task-form").addEventListener("submit", async (e) => {
     ? currentUser.titles.join("・")
     : (currentUser.role === "teacher" ? "導師" : "");
 
+  const existingTask = editingTaskId ? allTasks.find((t) => t.id === editingTaskId) : null;
+  const pinnedValue = canPinTasks()
+    ? Boolean($("task-pinned") && $("task-pinned").checked)
+    : Boolean(existingTask && existingTask.pinned);
+
   const payload = {
     type: $("task-type").value,
     category,
     title: $("task-title").value.trim(),
     dueDate: $("task-due").value || "",
     description: $("task-desc").value.trim(),
+    pinned: pinnedValue,
     authorId: currentUser.id,
     authorName: currentUser.name,
     authorTitles,
@@ -994,8 +1333,7 @@ $("task-form").addEventListener("submit", async (e) => {
   $("task-modal").classList.add("hidden");
   clearAllRangeCache();
 
-  // 自動切到該筆資料所屬的時間區間，讓發佈者立刻確認結果
-  currentTimeRange = getRangeForDate(payload.dueDate);
+  currentTimeRange = getRangeForDate(payload.dueDate, payload.pinned);
   renderTimeRangeTabs();
   await loadTasksForRange(currentTimeRange, true);
 });
