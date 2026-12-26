@@ -671,27 +671,222 @@ $("tasks-list").addEventListener("click", async (e) => {
 });
 
 async function shareTaskToLine(task) {
-  const typeTextMap = {
-    homework: "📝 作業提醒",
-    exam: "✍️ 考試通知",
-    notice: "📢 注意事項"
+  const isExam = task.type === "exam";
+  const isTeacher = TEACHER_TAGS.includes(task.category);
+  const isOfficer = OFFICER_TAGS.includes(task.category);
+
+  // 依類型與分類決定卡片主題色
+  let themeColor = "#059669"; // 各科作業（翠綠）
+  if (isExam) {
+    themeColor = "#E11D48";   // 考試（玫紅）
+  } else if (isTeacher) {
+    themeColor = "#9333EA";   // 導師（紫）
+  } else if (isOfficer) {
+    themeColor = "#0284C7";   // 班級幹部（天藍）
+  }
+
+  const typeLabelMap = {
+    homework: "作業提醒",
+    exam: "考試通知",
+    notice: "注意事項"
   };
-  const typeText = typeTextMap[task.type] || "📝 作業提醒";
-  const dueLabel = task.type === "exam" ? "📅 考試日期：" : "⏰ 期限：";
-  const dueText = task.dueDate ? `\n${dueLabel}${task.dueDate}` : "";
-  const descText = task.description ? `\n📌 說明：${task.description}` : "";
+  const typeLabel = typeLabelMap[task.type] || "作業提醒";
+  const categoryLabel = task.category || "班級公告";
+  const safeTitle = (task.title || "").trim() || "（無標題）";
   const liffUrl = `https://liff.line.me/${LIFF_ID}`;
-  const msg = `${typeText}【${task.category}】\n${task.title}${dueText}${descText}\n\n👉 查看完整列表：${liffUrl}`;
+
+  // 計算日期顯示與倒數顏色
+  let dueDisplay = task.type === "notice" ? "常駐公告" : (isExam ? "未定考期" : "未定日期");
+  let dueColor = "#475569";
+
+  if (task.dueDate) {
+    const today = getTodayStr();
+    const diffMs = new Date(task.dueDate + "T00:00:00") - new Date(today + "T00:00:00");
+    const diffDays = Math.round(diffMs / 86400000);
+
+    if (diffDays < 0) {
+      dueDisplay = `${task.dueDate}（${isExam ? "已考完" : "已截止"}）`;
+      dueColor = "#64748B";
+    } else if (diffDays === 0) {
+      dueDisplay = `${task.dueDate}（${isExam ? "今天考試！" : "今天截止！"}）`;
+      dueColor = "#DC2626";
+    } else if (diffDays <= 3) {
+      dueDisplay = `${task.dueDate}（剩 ${diffDays} 天）`;
+      dueColor = "#D97706";
+    } else {
+      dueDisplay = `${task.dueDate}（剩 ${diffDays} 天）`;
+      dueColor = "#059669";
+    }
+  }
+
+  const authorBase = task.authorName || "班級系統";
+  const authorText = task.authorTitles ? `${authorBase}（${task.authorTitles}）` : authorBase;
+
+  // 組合卡片主體內容
+  const bodyContents = [
+    {
+      type: "text",
+      text: safeTitle,
+      weight: "bold",
+      size: "lg",
+      color: "#0F172A",
+      wrap: true
+    },
+    {
+      type: "box",
+      layout: "vertical",
+      backgroundColor: "#F8FAFC",
+      cornerRadius: "8px",
+      paddingAll: "12px",
+      spacing: "sm",
+      contents: [
+        {
+          type: "box",
+          layout: "horizontal",
+          spacing: "sm",
+          contents: [
+            {
+              type: "text",
+              text: isExam ? "考試日期" : "截止期限",
+              size: "xs",
+              color: "#64748B",
+              flex: 0
+            },
+            {
+              type: "text",
+              text: dueDisplay,
+              size: "xs",
+              weight: "bold",
+              color: dueColor,
+              align: "end",
+              wrap: true,
+              flex: 1
+            }
+          ]
+        },
+        {
+          type: "box",
+          layout: "horizontal",
+          spacing: "sm",
+          contents: [
+            {
+              type: "text",
+              text: "發佈者",
+              size: "xs",
+              color: "#64748B",
+              flex: 0
+            },
+            {
+              type: "text",
+              text: authorText,
+              size: "xs",
+              color: "#334155",
+              align: "end",
+              wrap: true,
+              flex: 1
+            }
+          ]
+        }
+      ]
+    }
+  ];
+
+  // 有填寫說明才加入（LINE Flex 不允許空字串文字元件，過長則自動截斷維持卡片美觀）
+  const rawDesc = (task.description || "").trim();
+  if (rawDesc) {
+    const trimmedDesc = rawDesc.length > 200
+      ? rawDesc.slice(0, 200) + "...（請點下方按鈕查看完整內容）"
+      : rawDesc;
+    bodyContents.push(
+      {
+        type: "separator",
+        color: "#E2E8F0"
+      },
+      {
+        type: "text",
+        text: trimmedDesc,
+        size: "sm",
+        color: "#475569",
+        wrap: true
+      }
+    );
+  }
+
+  // 手機通知列與聊天室預覽顯示的替代文字
+  const altText = `【${categoryLabel}・${typeLabel}】${safeTitle}${task.dueDate ? `（${task.dueDate}）` : ""}`.slice(0, 380);
+
+  const flexMessage = {
+    type: "flex",
+    altText,
+    contents: {
+      type: "bubble",
+      header: {
+        type: "box",
+        layout: "horizontal",
+        backgroundColor: themeColor,
+        paddingAll: "14px",
+        alignItems: "center",
+        contents: [
+          {
+            type: "text",
+            text: `【${categoryLabel}】`,
+            color: "#FFFFFF",
+            weight: "bold",
+            size: "sm",
+            flex: 1
+          },
+          {
+            type: "text",
+            text: typeLabel,
+            color: "#FFFFFF",
+            size: "xs",
+            weight: "bold",
+            align: "end",
+            flex: 0
+          }
+        ]
+      },
+      body: {
+        type: "box",
+        layout: "vertical",
+        spacing: "md",
+        paddingAll: "16px",
+        contents: bodyContents
+      },
+      footer: {
+        type: "box",
+        layout: "vertical",
+        paddingAll: "12px",
+        paddingTop: "0px",
+        contents: [
+          {
+            type: "button",
+            style: "primary",
+            color: themeColor,
+            height: "sm",
+            action: {
+              type: "uri",
+              label: "查看完整列表",
+              uri: liffUrl
+            }
+          }
+        ]
+      }
+    }
+  };
 
   if (liff.isApiAvailable("shareTargetPicker")) {
     try {
-      await liff.shareTargetPicker([{ type: "text", text: msg }]);
+      await liff.shareTargetPicker([flexMessage]);
     } catch (err) {
-      console.error("分享取消或失敗:", err);
+      console.error("卡片分享失敗:", err);
+      alert("卡片傳送失敗：" + err.message);
     }
   } else {
-    await navigator.clipboard.writeText(msg);
-    alert("目前環境不支援直接呼叫 LINE 轉傳，已將公告文字複製到剪貼簿！");
+    const dueLabel = isExam ? "📅 考試日期：" : "⏰ 期限：";
+    const fallbackMsg = `【${categoryLabel}・${typeLabel}】\n${safeTitle}${task.dueDate ? `\n${dueLabel}${task.dueDate}` : ""}${rawDesc ? `\n📌 說明：${rawDesc}` : ""}\n\n👉 查看完整列表：${liffUrl}`;
+    await navigator.clipboard.writeText(fallbackMsg);
+    alert("目前環境不支援直接轉傳卡片，已將文字複製到剪貼簿！");
   }
 }
 
