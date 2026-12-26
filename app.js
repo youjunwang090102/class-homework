@@ -1,7 +1,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
 import {
   getFirestore, collection, doc, getDoc, getDocs, setDoc,
-  addDoc, updateDoc, deleteDoc, query, where, serverTimestamp
+  addDoc, updateDoc, deleteDoc, query, where, orderBy, limit, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
 // ==========================================
@@ -17,6 +17,18 @@ const firebaseConfig = {
   messagingSenderId: "899137702570",
   appId: "1:899137702570:web:212e608276a4cf4ed6ded3"
 };
+
+// 快取時間（3 分鐘內重開或切換分頁不重複消耗 Firestore 讀取）
+const CACHE_TTL_MS = 3 * 60 * 1000;
+const PAST_FETCH_LIMIT = 30;
+
+// 時間區間定義
+const TIME_RANGES = [
+  { key: "week", label: "未來一週", hint: "未來 7 天＋常駐公告" },
+  { key: "month", label: "未來一月", hint: "第 8～30 天排程" },
+  { key: "later", label: "一個月後", hint: "31 天以後遠期排程" },
+  { key: "past", label: "已過期", hint: `僅顯示最近 ${PAST_FETCH_LIMIT} 筆歷史紀錄` }
+];
 
 // 導師專區（1 項）
 const TEACHER_TAGS = ["導師"];
@@ -48,9 +60,12 @@ let lineProfile = null;
 let currentUser = null;
 let allTasks = [];
 let allUsers = [];
+let currentTimeRange = "week";
 let currentFilter = "ALL";
 let editingTaskId = null;
 let editingUserId = null;
+let rangeMemoryCache = {};
+let loadRequestSeq = 0;
 
 const $ = (id) => document.getElementById(id);
 
@@ -63,8 +78,31 @@ function escapeHtml(str = "") {
     .replace(/'/g, "&#039;");
 }
 
+// 取得本地偏移日期字串 YYYY-MM-DD（不依賴瀏覽器語系）
+function getDateOffsetStr(days = 0) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
 function getTodayStr() {
-  return new Date().toLocaleDateString("en-CA");
+  return getDateOffsetStr(0);
+}
+
+// 判斷某個日期屬於哪個時間區間
+function getRangeForDate(dueDate) {
+  if (!dueDate) return "week";
+  const today = getDateOffsetStr(0);
+  const weekEnd = getDateOffsetStr(7);
+  const monthEnd = getDateOffsetStr(30);
+
+  if (dueDate < today) return "past";
+  if (dueDate <= weekEnd) return "week";
+  if (dueDate <= monthEnd) return "month";
+  return "later";
 }
 
 function generateBindCode() {
@@ -115,6 +153,55 @@ function canEditCategory(category) {
   return getAllowedCategories().includes(category);
 }
 
+// 本機區間快取讀寫
+function getCacheKey(range) {
+  return `tasks_range_cache_v1_${range}`;
+}
+
+function readRangeCache(range) {
+  const today = getTodayStr();
+  const now = Date.now();
+
+  const mem = rangeMemoryCache[range];
+  if (mem && mem.date === today && now - mem.ts < CACHE_TTL_MS) {
+    return mem.items;
+  }
+
+  try {
+    const raw = localStorage.getItem(getCacheKey(range));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed.date === today && now - parsed.ts < CACHE_TTL_MS && Array.isArray(parsed.items)) {
+      rangeMemoryCache[range] = parsed;
+      return parsed.items;
+    }
+  } catch {
+    // 忽略損壞的快取
+  }
+  return null;
+}
+
+function writeRangeCache(range, items) {
+  const payload = { date: getTodayStr(), ts: Date.now(), items };
+  rangeMemoryCache[range] = payload;
+  try {
+    localStorage.setItem(getCacheKey(range), JSON.stringify(payload));
+  } catch {
+    // localStorage 滿時僅保留記憶體快取
+  }
+}
+
+function clearAllRangeCache() {
+  rangeMemoryCache = {};
+  for (const r of TIME_RANGES) {
+    try {
+      localStorage.removeItem(getCacheKey(r.key));
+    } catch {
+      // 忽略錯誤
+    }
+  }
+}
+
 // ==========================================
 // 3. LIFF 啟動與身分驗證流程
 // ==========================================
@@ -161,14 +248,12 @@ $("bind-form").addEventListener("submit", async (e) => {
     let userRef = doc(db, "users", studentId);
     let userSnap = await getDoc(userRef);
 
-    // 防呆：輸入單位數（如 0 或 5）自動補 0（00 或 05）再查一次
     if (!userSnap.exists() && /^\d$/.test(studentId)) {
       studentId = studentId.padStart(2, "0");
       userRef = doc(db, "users", studentId);
       userSnap = await getDoc(userRef);
     }
 
-    // 防呆：若使用英數代碼（如 t01），嘗試轉大寫再查一次
     if (!userSnap.exists() && studentId !== studentId.toUpperCase()) {
       studentId = studentId.toUpperCase();
       userRef = doc(db, "users", studentId);
@@ -216,8 +301,58 @@ $("bind-form").addEventListener("submit", async (e) => {
 });
 
 // ==========================================
-// 4. 進入主系統與作業列表渲染
+// 4. 進入主系統、時間區間分頁與作業列表渲染
 // ==========================================
+function ensureTimeRangeUI() {
+  const filtersEl = $("category-filters");
+  if (!$("time-range-tabs")) {
+    const wrapper = document.createElement("div");
+    wrapper.id = "time-range-tabs";
+    wrapper.className = "grid grid-cols-4 gap-1.5 bg-slate-200/70 p-1 rounded-xl mb-3";
+    filtersEl.parentNode.insertBefore(wrapper, filtersEl);
+
+    wrapper.addEventListener("click", (e) => {
+      const btn = e.target.closest("button[data-range]");
+      if (!btn) return;
+      const nextRange = btn.dataset.range;
+      if (nextRange === currentTimeRange) return;
+      currentTimeRange = nextRange;
+      renderTimeRangeTabs();
+      loadTasksForRange(currentTimeRange, false);
+    });
+  }
+
+  // 在項目統計列補上「重新整理」按鈕（可略過 3 分鐘快取即時更新）
+  const countEl = $("task-count");
+  if (countEl && !$("btn-refresh-tasks")) {
+    const refreshBtn = document.createElement("button");
+    refreshBtn.id = "btn-refresh-tasks";
+    refreshBtn.type = "button";
+    refreshBtn.className = "ml-2 text-emerald-600 hover:underline font-medium";
+    refreshBtn.textContent = "重新整理";
+    refreshBtn.addEventListener("click", () => loadTasksForRange(currentTimeRange, true));
+    countEl.insertAdjacentElement("afterend", refreshBtn);
+  }
+}
+
+function renderTimeRangeTabs() {
+  const container = $("time-range-tabs");
+  if (!container) return;
+  container.innerHTML = TIME_RANGES.map((r) => {
+    const active = currentTimeRange === r.key;
+    return `
+      <button type="button" data-range="${r.key}"
+        class="py-2 px-1 rounded-lg text-xs font-semibold transition text-center ${
+          active
+            ? "bg-white text-emerald-700 shadow-sm"
+            : "text-slate-600 hover:text-slate-800"
+        }">
+        ${escapeHtml(r.label)}
+      </button>
+    `;
+  }).join("");
+}
+
 async function enterApp() {
   $("app-view").classList.remove("hidden");
   $("user-avatar").src = lineProfile.pictureUrl || "";
@@ -255,8 +390,10 @@ async function enterApp() {
     $("fab-add-task").classList.add("hidden");
   }
 
+  ensureTimeRangeUI();
+  renderTimeRangeTabs();
   renderCategoryFilters();
-  await loadTasks();
+  await loadTasksForRange(currentTimeRange, false);
 }
 
 function renderCategoryFilters() {
@@ -303,10 +440,85 @@ $("category-filters").addEventListener("click", (e) => {
 
 $("toggle-hide-done").addEventListener("change", renderTasks);
 
-async function loadTasks() {
-  const snap = await getDocs(collection(db, "tasks"));
-  allTasks = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-  renderTasks();
+// 依時間區間向 Firestore 按需查詢（節省讀取額度）
+async function fetchTasksByRange(range) {
+  const tasksCol = collection(db, "tasks");
+  const today = getDateOffsetStr(0);
+  const weekEnd = getDateOffsetStr(7);
+  const monthEnd = getDateOffsetStr(30);
+
+  if (range === "week") {
+    // 未來 7 天（含今天）＋ 常駐公告（dueDate 為空字串）
+    const [undatedSnap, weekSnap] = await Promise.all([
+      getDocs(query(tasksCol, where("dueDate", "==", ""))),
+      getDocs(query(tasksCol, where("dueDate", ">=", today), where("dueDate", "<=", weekEnd)))
+    ]);
+    const map = new Map();
+    undatedSnap.docs.forEach((d) => map.set(d.id, { id: d.id, ...d.data() }));
+    weekSnap.docs.forEach((d) => map.set(d.id, { id: d.id, ...d.data() }));
+    return Array.from(map.values());
+  }
+
+  if (range === "month") {
+    const snap = await getDocs(
+      query(tasksCol, where("dueDate", ">", weekEnd), where("dueDate", "<=", monthEnd))
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  }
+
+  if (range === "later") {
+    const snap = await getDocs(query(tasksCol, where("dueDate", ">", monthEnd)));
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  }
+
+  // past：已過期（排除空字串常駐公告，由最近過期往前取最多 30 筆）
+  const snap = await getDocs(
+    query(
+      tasksCol,
+      where("dueDate", ">", ""),
+      where("dueDate", "<", today),
+      orderBy("dueDate", "desc"),
+      limit(PAST_FETCH_LIMIT)
+    )
+  );
+  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+}
+
+async function loadTasksForRange(range = currentTimeRange, forceRefresh = false) {
+  const reqId = ++loadRequestSeq;
+  const rangeMeta = TIME_RANGES.find((r) => r.key === range) || TIME_RANGES[0];
+
+  if (!forceRefresh) {
+    const cached = readRangeCache(range);
+    if (cached) {
+      allTasks = cached;
+      renderTasks();
+      return;
+    }
+  }
+
+  $("task-count").textContent = `載入「${rangeMeta.label}」中...`;
+  $("tasks-list").innerHTML = `
+    <div class="text-center py-10 bg-white rounded-xl border border-slate-200 text-slate-400 text-sm">
+      正在載入「${escapeHtml(rangeMeta.label)}」資料...
+    </div>`;
+
+  try {
+    const items = await fetchTasksByRange(range);
+    // 避免快速切換分頁時舊請求蓋掉新畫面
+    if (reqId !== loadRequestSeq) return;
+
+    writeRangeCache(range, items);
+    allTasks = items;
+    renderTasks();
+  } catch (err) {
+    if (reqId !== loadRequestSeq) return;
+    console.error("載入作業失敗:", err);
+    $("tasks-list").innerHTML = `
+      <div class="text-center py-10 bg-white rounded-xl border border-red-200 text-red-500 text-sm">
+        載入失敗：${escapeHtml(err.message)}
+      </div>`;
+  }
 }
 
 function getDueBadge(dueDate, type) {
@@ -339,6 +551,7 @@ function renderTasks() {
   const today = getTodayStr();
   const completedIds = getCompletedIds();
   const hideDone = $("toggle-hide-done").checked;
+  const rangeMeta = TIME_RANGES.find((r) => r.key === currentTimeRange) || TIME_RANGES[0];
 
   let filtered = allTasks.filter((t) => {
     if (currentFilter === "TYPE_EXAM" && t.type !== "exam") return false;
@@ -358,20 +571,20 @@ function renderTasks() {
   });
 
   filtered.sort((a, b) => {
-    const aPast = a.dueDate && a.dueDate < today;
-    const bPast = b.dueDate && b.dueDate < today;
-    if (aPast !== bPast) return aPast ? 1 : -1;
+    if (currentTimeRange === "past") {
+      return (b.dueDate || "").localeCompare(a.dueDate || "");
+    }
     const aDate = a.dueDate || "9999-12-31";
     const bDate = b.dueDate || "9999-12-31";
-    return aPast ? bDate.localeCompare(aDate) : aDate.localeCompare(bDate);
+    return aDate.localeCompare(bDate);
   });
 
-  $("task-count").textContent = `共 ${filtered.length} 筆項目`;
+  $("task-count").textContent = `${rangeMeta.hint}・共 ${filtered.length} 筆`;
 
   if (filtered.length === 0) {
     $("tasks-list").innerHTML = `
-      <div class="text-center py-12 bg-white rounded-xl border border-slate-200 text-slate-400 text-sm">
-        目前沒有符合條件的作業、考試或公告
+      <div class="text-center py-12 bg-white rounded-xl border border-slate-200 text-slate-400 text-sm px-4">
+        「${escapeHtml(rangeMeta.label)}」目前沒有符合條件的項目，可切換上方時間區間查看其他排程。
       </div>`;
     return;
   }
@@ -450,7 +663,8 @@ $("tasks-list").addEventListener("click", async (e) => {
     if (!canEditCategory(task.category)) return;
     if (!confirm(`確定要刪除「${task.title}」嗎？`)) return;
     await deleteDoc(doc(db, "tasks", id));
-    await loadTasks();
+    clearAllRangeCache();
+    await loadTasksForRange(currentTimeRange, true);
   } else if (action === "share-task") {
     await shareTaskToLine(task);
   }
@@ -583,7 +797,12 @@ $("task-form").addEventListener("submit", async (e) => {
   }
 
   $("task-modal").classList.add("hidden");
-  await loadTasks();
+  clearAllRangeCache();
+
+  // 自動切到該筆資料所屬的時間區間，讓發佈者立刻確認結果
+  currentTimeRange = getRangeForDate(payload.dueDate);
+  renderTimeRangeTabs();
+  await loadTasksForRange(currentTimeRange, true);
 });
 
 // ==========================================
