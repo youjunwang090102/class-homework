@@ -365,8 +365,8 @@ function ensureTimeRangeUI() {
     digestBtn.className =
       "w-full mb-3 py-2.5 px-3.5 rounded-xl bg-slate-800 hover:bg-slate-900 active:scale-[0.99] text-white text-xs font-semibold flex items-center justify-between shadow-sm transition";
     digestBtn.innerHTML = `
-      <span>🎒 一鍵轉傳「今天回家要寫＆要讀」卡片</span>
-      <span class="text-slate-300 font-normal">明天作業・考試 ➔</span>
+      <span> 一鍵轉傳「今日作業&明日考試」</span>
+      <span class="text-slate-300 font-normal">➔</span>
     `;
     digestBtn.addEventListener("click", shareTomorrowStudyCard);
     filtersEl.parentNode.insertBefore(digestBtn, filtersEl);
