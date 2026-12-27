@@ -25,10 +25,10 @@ const PAST_FETCH_LIMIT = 30;
 
 // 時間區間定義
 const TIME_RANGES = [
-  { key: "week", label: "未來一週", hint: "置頂＋未來 7 天＋常駐公告" },
-  { key: "month", label: "未來一月", hint: "第 8～30 天排程" },
-  { key: "later", label: "一個月後", hint: "31 天以後遠期排程" },
-  { key: "past", label: "已過期", hint: `僅顯示最近 ${PAST_FETCH_LIMIT} 筆歷史紀錄` }
+  { key: "week", label: "未來一週" },
+  { key: "month", label: "未來一月" },
+  { key: "later", label: "一個月後" },
+  { key: "past", label: "已過期" }
 ];
 
 // 導師專區（1 項）
@@ -79,6 +79,68 @@ function escapeHtml(str = "") {
     .replace(/'/g, "&#039;");
 }
 
+// 驗證並補全安全網址（僅允許 http / https）
+function normalizeSafeUrl(raw = "") {
+  const trimmed = String(raw).trim();
+  if (!trimmed) return "";
+  const candidate = /^https?:\/\//i.test(trimmed)
+    ? trimmed
+    : (/^[a-z0-9-]+(\.[a-z0-9-]+)+([/?#].*)?$/i.test(trimmed) ? `https://${trimmed}` : "");
+  if (!candidate) return "";
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.href;
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+function getShortHost(url) {
+  try {
+    return new URL(url).hostname.replace(/^www\./i, "");
+  } catch {
+    return "";
+  }
+}
+
+// 將說明文字中的網址自動轉成可點擊超連結（保留安全跳脫與換行）
+function formatDescriptionHtml(raw = "") {
+  const text = String(raw);
+  const urlRegex = /(https?:\/\/[^\s<>"'`\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+|www\.[^\s<>"'`\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+)/gi;
+  let result = "";
+  let lastIndex = 0;
+
+  for (const match of text.matchAll(urlRegex)) {
+    const fullMatch = match[0];
+    const start = match.index;
+
+    if (start > lastIndex) {
+      result += escapeHtml(text.slice(lastIndex, start));
+    }
+
+    const trailingMatch = fullMatch.match(/[.,;:!?]+$/);
+    const trailing = trailingMatch ? trailingMatch[0] : "";
+    const rawUrl = trailing ? fullMatch.slice(0, -trailing.length) : fullMatch;
+    const safeHref = normalizeSafeUrl(rawUrl);
+
+    if (safeHref) {
+      result += `<a href="${escapeHtml(safeHref)}" target="_blank" rel="noopener noreferrer" class="text-blue-600 underline decoration-blue-300 underline-offset-2 hover:text-blue-800 break-all">${escapeHtml(rawUrl)}</a>${escapeHtml(trailing)}`;
+    } else {
+      result += escapeHtml(fullMatch);
+    }
+
+    lastIndex = start + fullMatch.length;
+  }
+
+  if (lastIndex < text.length) {
+    result += escapeHtml(text.slice(lastIndex));
+  }
+  return result;
+}
+
 // 取得本地偏移日期字串 YYYY-MM-DD
 function getDateOffsetStr(days = 0) {
   const d = new Date();
@@ -116,7 +178,6 @@ function getRangeForDate(dueDate, pinned = false) {
   return "later";
 }
 
-// 相容 Firestore Timestamp 與 localStorage 序列化後的物件
 function toMillis(ts) {
   if (!ts) return 0;
   if (typeof ts === "number") return ts;
@@ -130,6 +191,7 @@ function normalizeTaskDoc(d) {
   return {
     id: d.id,
     ...data,
+    link: data.link || "",
     pinned: Boolean(data.pinned),
     createdAtMs: toMillis(data.createdAt),
     updatedAtMs: toMillis(data.updatedAt)
@@ -188,9 +250,9 @@ function canPinTasks() {
   return Boolean(currentUser && (currentUser.role === "admin" || currentUser.role === "teacher"));
 }
 
-// 本機區間快取讀寫（v2 含置頂與建立時間毫秒值）
+// 本機區間快取讀寫（v3 含連結、置頂與建立時間毫秒值）
 function getCacheKey(range) {
-  return `tasks_range_cache_v2_${range}`;
+  return `tasks_range_cache_v3_${range}`;
 }
 
 function readRangeCache(range) {
@@ -365,23 +427,27 @@ function ensureTimeRangeUI() {
     digestBtn.className =
       "w-full mb-3 py-2.5 px-3.5 rounded-xl bg-slate-800 hover:bg-slate-900 active:scale-[0.99] text-white text-xs font-semibold flex items-center justify-between shadow-sm transition";
     digestBtn.innerHTML = `
-      <span> 一鍵轉傳「今日作業&明日考試」</span>
-      <span class="text-slate-300 font-normal">➔</span>
+      <span>一鍵轉傳「今日作業&明日考試」</span>
+      <span class="text-slate-300 font-normal"> ➔</span>
     `;
     digestBtn.addEventListener("click", shareTomorrowStudyCard);
     filtersEl.parentNode.insertBefore(digestBtn, filtersEl);
   }
 
-  // 在項目統計列補上「重新整理」按鈕
+  // 隱藏原本的統計文字，改放精簡的「重新整理」按鈕
   const countEl = $("task-count");
-  if (countEl && !$("btn-refresh-tasks")) {
-    const refreshBtn = document.createElement("button");
-    refreshBtn.id = "btn-refresh-tasks";
-    refreshBtn.type = "button";
-    refreshBtn.className = "ml-2 text-emerald-600 hover:underline font-medium";
-    refreshBtn.textContent = "重新整理";
-    refreshBtn.addEventListener("click", () => loadTasksForRange(currentTimeRange, true));
-    countEl.insertAdjacentElement("afterend", refreshBtn);
+  if (countEl) {
+    countEl.classList.add("hidden");
+    countEl.textContent = "";
+    if (!$("btn-refresh-tasks")) {
+      const refreshBtn = document.createElement("button");
+      refreshBtn.id = "btn-refresh-tasks";
+      refreshBtn.type = "button";
+      refreshBtn.className = "text-xs text-emerald-600 hover:underline font-medium";
+      refreshBtn.textContent = "↻ 重新整理";
+      refreshBtn.addEventListener("click", () => loadTasksForRange(currentTimeRange, true));
+      countEl.insertAdjacentElement("afterend", refreshBtn);
+    }
   }
 }
 
@@ -498,7 +564,6 @@ async function fetchTasksByRange(range) {
   const monthEnd = getDateOffsetStr(30);
 
   if (range === "week") {
-    // 所有置頂項目 ＋ 常駐公告 ＋ 未來 7 天（含今天）
     const [pinnedSnap, undatedSnap, weekSnap] = await Promise.all([
       getDocs(query(tasksCol, where("pinned", "==", true))),
       getDocs(query(tasksCol, where("dueDate", "==", ""))),
@@ -548,7 +613,12 @@ async function loadTasksForRange(range = currentTimeRange, forceRefresh = false)
     }
   }
 
-  $("task-count").textContent = `載入「${rangeMeta.label}」中...`;
+  const refreshBtn = $("btn-refresh-tasks");
+  if (refreshBtn) {
+    refreshBtn.disabled = true;
+    refreshBtn.textContent = "載入中...";
+  }
+
   $("tasks-list").innerHTML = `
     <div class="text-center py-10 bg-white rounded-xl border border-slate-200 text-slate-400 text-sm">
       正在載入「${escapeHtml(rangeMeta.label)}」資料...
@@ -568,6 +638,11 @@ async function loadTasksForRange(range = currentTimeRange, forceRefresh = false)
       <div class="text-center py-10 bg-white rounded-xl border border-red-200 text-red-500 text-sm">
         載入失敗：${escapeHtml(err.message)}
       </div>`;
+  } finally {
+    if (reqId === loadRequestSeq && refreshBtn) {
+      refreshBtn.disabled = false;
+      refreshBtn.textContent = "↻ 重新整理";
+    }
   }
 }
 
@@ -634,7 +709,6 @@ function renderTasks() {
     return true;
   });
 
-  // 置頂項目一律優先排在最上方，其餘依日期排序
   filtered.sort((a, b) => {
     const aPinned = Boolean(a.pinned);
     const bPinned = Boolean(b.pinned);
@@ -647,8 +721,6 @@ function renderTasks() {
     const bDate = b.dueDate || "9999-12-31";
     return aDate.localeCompare(bDate);
   });
-
-  $("task-count").textContent = `${rangeMeta.hint}・共 ${filtered.length} 筆`;
 
   if (filtered.length === 0) {
     $("tasks-list").innerHTML = `
@@ -668,6 +740,8 @@ function renderTasks() {
     const isTeacherTag = TEACHER_TAGS.includes(t.category);
     const isOfficerTag = OFFICER_TAGS.includes(t.category);
     const isExam = t.type === "exam";
+    const safeLink = normalizeSafeUrl(t.link || "");
+    const linkHost = safeLink ? getShortHost(safeLink) : "";
 
     const catBadgeColor = isTeacherTag
       ? "bg-purple-600 text-white"
@@ -703,7 +777,17 @@ function renderTasks() {
             <h3 class="font-bold text-base text-slate-800 ${isDone ? "line-through text-slate-400" : ""}">
               ${escapeHtml(t.title)}
             </h3>
-            ${t.description ? `<p class="text-sm text-slate-600 mt-1.5 whitespace-pre-wrap break-words">${escapeHtml(t.description)}</p>` : ""}
+            ${t.description ? `<p class="text-sm text-slate-600 mt-1.5 whitespace-pre-wrap break-words">${formatDescriptionHtml(t.description)}</p>` : ""}
+            ${safeLink ? `
+              <div class="mt-2.5">
+                <a href="${escapeHtml(safeLink)}" target="_blank" rel="noopener noreferrer"
+                  class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 hover:bg-blue-100 text-xs font-semibold transition max-w-full">
+                  <span class="shrink-0">🔗</span>
+                  <span class="truncate">開啟相關連結${linkHost ? `（${escapeHtml(linkHost)}）` : ""}</span>
+                  <span class="shrink-0">↗</span>
+                </a>
+              </div>
+            ` : ""}
 
             <div class="flex flex-wrap items-center justify-between gap-2 mt-3 pt-2.5 border-t border-slate-100 text-xs text-slate-400">
               <span>發佈者：${escapeHtml(t.authorName || "")}${t.authorTitles ? `（${escapeHtml(t.authorTitles)}）` : ""}</span>
@@ -780,6 +864,7 @@ async function shareTaskToLine(task) {
   const safeTitle = (task.title || "").trim() || "（無標題）";
   const headerTitle = `${task.pinned ? "📌 " : ""}【${categoryLabel}】`;
   const liffUrl = `https://liff.line.me/${LIFF_ID}`;
+  const safeLink = normalizeSafeUrl(task.link || "");
 
   let dueDisplay = task.type === "notice" ? "常駐公告" : (isExam ? "未定考期" : "未定日期");
   let dueColor = "#475569";
@@ -892,6 +977,31 @@ async function shareTaskToLine(task) {
     );
   }
 
+  const footerContents = [];
+  if (safeLink && safeLink.length <= 1000) {
+    footerContents.push({
+      type: "button",
+      style: "secondary",
+      height: "sm",
+      action: {
+        type: "uri",
+        label: "🔗 開啟相關連結",
+        uri: safeLink
+      }
+    });
+  }
+  footerContents.push({
+    type: "button",
+    style: "primary",
+    color: themeColor,
+    height: "sm",
+    action: {
+      type: "uri",
+      label: "查看完整列表",
+      uri: liffUrl
+    }
+  });
+
   const altText = `${headerTitle}${typeLabel}：${safeTitle}${task.dueDate ? `（${task.dueDate}）` : ""}`.slice(0, 380);
 
   const flexMessage = {
@@ -935,21 +1045,10 @@ async function shareTaskToLine(task) {
       footer: {
         type: "box",
         layout: "vertical",
+        spacing: "sm",
         paddingAll: "12px",
         paddingTop: "0px",
-        contents: [
-          {
-            type: "button",
-            style: "primary",
-            color: themeColor,
-            height: "sm",
-            action: {
-              type: "uri",
-              label: "查看完整列表",
-              uri: liffUrl
-            }
-          }
-        ]
+        contents: footerContents
       }
     }
   };
@@ -963,7 +1062,8 @@ async function shareTaskToLine(task) {
     }
   } else {
     const dueLabel = isExam ? "📅 考試日期：" : "⏰ 期限：";
-    const fallbackMsg = `${headerTitle}${typeLabel}\n${safeTitle}${task.dueDate ? `\n${dueLabel}${task.dueDate}` : ""}${rawDesc ? `\n📌 說明：${rawDesc}` : ""}\n\n👉 查看完整列表：${liffUrl}`;
+    const linkLine = safeLink ? `\n🔗 相關連結：${safeLink}` : "";
+    const fallbackMsg = `${headerTitle}${typeLabel}\n${safeTitle}${task.dueDate ? `\n${dueLabel}${task.dueDate}` : ""}${rawDesc ? `\n📌 說明：${rawDesc}` : ""}${linkLine}\n\n👉 查看完整列表：${liffUrl}`;
     await navigator.clipboard.writeText(fallbackMsg);
     alert("目前環境不支援直接轉傳卡片，已將文字複製到剪貼簿！");
   }
@@ -1212,22 +1312,42 @@ function ensureExamTypeOption() {
   }
 }
 
-function ensurePinCheckbox() {
-  if ($("task-pinned-wrapper")) return;
-  const wrapper = document.createElement("label");
-  wrapper.id = "task-pinned-wrapper";
-  wrapper.className =
-    "flex items-center gap-2 p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-900 cursor-pointer";
-  wrapper.innerHTML = `
-    <input type="checkbox" id="task-pinned" class="w-4 h-4 rounded text-amber-600 cursor-pointer" />
-    <span class="font-medium">📌 設為重要置頂（永遠固定於列表最上方）</span>
-  `;
-
+function ensureExtraFormFields() {
   const descEl = $("task-desc");
-  if (descEl && descEl.parentElement) {
-    descEl.parentElement.insertAdjacentElement("afterend", wrapper);
-  } else {
-    $("task-form").appendChild(wrapper);
+  const anchorEl = (descEl && descEl.parentElement) ? descEl.parentElement : null;
+
+  if (!$("task-link-wrapper")) {
+    const linkWrapper = document.createElement("div");
+    linkWrapper.id = "task-link-wrapper";
+    linkWrapper.innerHTML = `
+      <label class="block text-sm font-medium mb-1">相關連結（選填）</label>
+      <input type="text" id="task-link" inputmode="url" placeholder="例如 https://forms.gle/...（說明欄貼網址也會自動變連結）"
+        class="w-full px-3 py-2 border border-slate-300 rounded-lg text-sm" />
+    `;
+    if (anchorEl) {
+      anchorEl.insertAdjacentElement("afterend", linkWrapper);
+    } else {
+      $("task-form").appendChild(linkWrapper);
+    }
+  }
+
+  if (!$("task-pinned-wrapper")) {
+    const pinWrapper = document.createElement("label");
+    pinWrapper.id = "task-pinned-wrapper";
+    pinWrapper.className =
+      "flex items-center gap-2 p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-900 cursor-pointer";
+    pinWrapper.innerHTML = `
+      <input type="checkbox" id="task-pinned" class="w-4 h-4 rounded text-amber-600 cursor-pointer" />
+      <span class="font-medium">📌 設為重要置頂（永遠固定於列表最上方）</span>
+    `;
+    const linkWrapper = $("task-link-wrapper");
+    if (linkWrapper) {
+      linkWrapper.insertAdjacentElement("afterend", pinWrapper);
+    } else if (anchorEl) {
+      anchorEl.insertAdjacentElement("afterend", pinWrapper);
+    } else {
+      $("task-form").appendChild(pinWrapper);
+    }
   }
 }
 
@@ -1236,7 +1356,7 @@ function openTaskModal(task = null) {
   if (allowed.length === 0) return;
 
   ensureExamTypeOption();
-  ensurePinCheckbox();
+  ensureExtraFormFields();
 
   editingTaskId = task ? task.id : null;
   $("task-modal-title").textContent = task ? "編輯項目" : "發佈新作業／考試／公告";
@@ -1276,6 +1396,7 @@ function openTaskModal(task = null) {
   $("task-title").value = task ? task.title : "";
   $("task-due").value = task ? (task.dueDate || "") : "";
   $("task-desc").value = task ? (task.description || "") : "";
+  $("task-link").value = task ? (task.link || "") : "";
 
   const allowPin = canPinTasks();
   $("task-pinned-wrapper").classList.toggle("hidden", !allowPin);
@@ -1301,6 +1422,13 @@ $("task-form").addEventListener("submit", async (e) => {
     return;
   }
 
+  const rawLink = $("task-link") ? $("task-link").value.trim() : "";
+  const safeLink = normalizeSafeUrl(rawLink);
+  if (rawLink && !safeLink) {
+    alert("相關連結格式不正確，請輸入完整網址（例如 https://...）");
+    return;
+  }
+
   const authorTitles = (currentUser.titles && currentUser.titles.length > 0)
     ? currentUser.titles.join("・")
     : (currentUser.role === "teacher" ? "導師" : "");
@@ -1316,6 +1444,7 @@ $("task-form").addEventListener("submit", async (e) => {
     title: $("task-title").value.trim(),
     dueDate: $("task-due").value || "",
     description: $("task-desc").value.trim(),
+    link: safeLink,
     pinned: pinnedValue,
     authorId: currentUser.id,
     authorName: currentUser.name,
